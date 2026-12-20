@@ -1,6 +1,5 @@
+__pycache__/
 *.pyc
-*.yaml
-test/**/*
-__pycache__/**
+.pytest_cache/
+.ruff_cache/
 .DS_Store
-temp/**/*

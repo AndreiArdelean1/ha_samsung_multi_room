@@ -1,0 +1,21 @@
+name: Marketplace validation
+
+# The Home Assistant Marketplace (HACS before Home Assistant 2026.11) still
+# validates repositories with the HACS action, together with hassfest.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hacs:
+    name: Marketplace validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: HACS Action
+        uses: hacs/action@d556e736723344f83838d08488c983a15381059a # 22.5.0
+        with:
+          category: integration
+          # Commenting on the PR needs write access; the check result is enough.
+          comment: "false"

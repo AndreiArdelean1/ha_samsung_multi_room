@@ -1,0 +1,204 @@
+"""The media player: state, commands, power modes and the YAML import."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from homeassistant.components.media_player import (
+    ATTR_INPUT_SOURCE,
+    ATTR_MEDIA_TITLE,
+    ATTR_MEDIA_VOLUME_LEVEL,
+    ATTR_MEDIA_VOLUME_MUTED,
+    MediaPlayerEntityFeature,
+)
+from homeassistant.components.media_player import DOMAIN as MEDIA_PLAYER_DOMAIN
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    ATTR_SUPPORTED_FEATURES,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+from custom_components.samsung_multi_room.const import DOMAIN
+
+from .conftest import HOST, MAC, MODEL, make_entry
+
+ENTITY_ID = "media_player.living_room"
+
+
+async def _setup(hass: HomeAssistant, **options):
+    entry = make_entry(**options)
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _tick(hass: HomeAssistant) -> None:
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
+    await hass.async_block_till_done()
+
+
+async def _call(hass: HomeAssistant, service: str, **data) -> None:
+    await hass.services.async_call(MEDIA_PLAYER_DOMAIN, service, {ATTR_ENTITY_ID: ENTITY_ID, **data}, blocking=True)
+
+
+async def test_entity_and_device(hass: HomeAssistant, speaker) -> None:
+    entry = await _setup(hass)
+    assert entry.state is ConfigEntryState.LOADED
+
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == STATE_ON
+    assert state.attributes[ATTR_INPUT_SOURCE] == "hdmi1"
+    assert state.attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.25
+    assert state.attributes[ATTR_MEDIA_VOLUME_MUTED] is False
+    assert state.attributes[ATTR_SUPPORTED_FEATURES] & MediaPlayerEntityFeature.TURN_ON
+
+    entity = er.async_get(hass).async_get(ENTITY_ID)
+    assert entity.unique_id == MAC
+    device = dr.async_get(hass).async_get(entity.device_id)
+    assert (DOMAIN, MAC) in device.identifiers
+    assert device.model == MODEL
+    assert device.manufacturer == "Samsung"
+    assert (dr.CONNECTION_NETWORK_MAC, MAC) in device.connections
+
+
+async def test_commands(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+
+    await _call(hass, "volume_set", volume_level=0.5)
+    assert speaker.volume == 20
+    assert hass.states.get(ENTITY_ID).attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.5
+
+    await _call(hass, "volume_up")
+    assert speaker.volume == 21
+
+    await _call(hass, "volume_mute", is_volume_muted=True)
+    assert speaker.mute is True
+    assert hass.states.get(ENTITY_ID).attributes[ATTR_MEDIA_VOLUME_MUTED] is True
+
+    await _call(hass, "select_source", source="bt")
+    assert speaker.function == "bt"
+    assert hass.states.get(ENTITY_ID).attributes[ATTR_INPUT_SOURCE] == "bt"
+
+    with pytest.raises(ServiceValidationError):
+        await _call(hass, "select_source", source="aux")
+
+    await _call(hass, "turn_off")
+    assert speaker.power is False
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    await _call(hass, "turn_on")
+    assert speaker.power is True
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+
+async def test_command_error(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+    speaker.reachable = False
+    with pytest.raises(HomeAssistantError):
+        await _call(hass, "volume_set", volume_level=0.5)
+
+
+async def test_volume_above_max_shows_full(hass: HomeAssistant, speaker) -> None:
+    speaker.volume = 60
+    await _setup(hass)
+    assert hass.states.get(ENTITY_ID).attributes[ATTR_MEDIA_VOLUME_LEVEL] == 1.0
+
+
+async def test_power_off_and_unreachable(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+    speaker.power = False
+    await _tick(hass)
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    speaker.reachable = False
+    await _tick(hass)
+    assert hass.states.get(ENTITY_ID).state == STATE_UNAVAILABLE
+
+    speaker.reachable = True
+    speaker.power = True
+    await _tick(hass)
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+
+async def test_external_source_keeps_last_source(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+    speaker.silent.add("GetFunc")
+    speaker.volume = 4
+    await _tick(hass)
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == STATE_ON
+    assert state.attributes[ATTR_INPUT_SOURCE] == "hdmi1"
+    assert state.attributes[ATTR_MEDIA_VOLUME_LEVEL] == 0.1
+
+
+async def test_radio_title(hass: HomeAssistant, speaker) -> None:
+    speaker.function = "wifi"
+    speaker.submode = "cp"
+    await _setup(hass)
+    state = hass.states.get(ENTITY_ID)
+    assert state.attributes[ATTR_MEDIA_TITLE] == "Jazz & Blues"
+    assert state.attributes["entity_picture"]
+
+
+async def test_without_power_options(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass, power_options=False)
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == STATE_ON
+    assert not state.attributes[ATTR_SUPPORTED_FEATURES] & MediaPlayerEntityFeature.TURN_ON
+    assert "GetPowerStatus" not in speaker.commands
+
+    # No answer about the source: the speaker counts as off, not unavailable.
+    speaker.reachable = False
+    await _tick(hass)
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+
+async def test_setup_retries_when_unreachable(hass: HomeAssistant, speaker) -> None:
+    speaker.reachable = False
+    entry = await _setup(hass)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+
+
+async def test_unload(hass: HomeAssistant, speaker) -> None:
+    entry = await _setup(hass)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_yaml_is_imported(hass: HomeAssistant, speaker) -> None:
+    config = {
+        MEDIA_PLAYER_DOMAIN: [
+            {"platform": DOMAIN, "host": HOST, "name": "Soundbar", "max_volume": "20", "power_options": True}
+        ]
+    }
+    assert await async_setup_component(hass, MEDIA_PLAYER_DOMAIN, config)
+    await hass.async_block_till_done()
+
+    entries = hass.config_entries.async_entries(DOMAIN)
+    assert len(entries) == 1
+    assert entries[0].title == "Soundbar"
+    assert entries[0].options["max_volume"] == 20
+    assert hass.states.get("media_player.soundbar").state == STATE_ON
+    assert ir.async_get(hass).async_get_issue("homeassistant", f"deprecated_yaml_{DOMAIN}")
+
+
+async def test_yaml_import_failure_raises_issue(hass: HomeAssistant, speaker) -> None:
+    speaker.reachable = False
+    config = {MEDIA_PLAYER_DOMAIN: [{"platform": DOMAIN, "host": HOST}]}
+    assert await async_setup_component(hass, MEDIA_PLAYER_DOMAIN, config)
+    await hass.async_block_till_done()
+    assert not hass.config_entries.async_entries(DOMAIN)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "deprecated_yaml_import_issue_cannot_connect")

@@ -1,0 +1,131 @@
+"""Shared fixtures: a fake speaker that answers the HTTP API."""
+
+from __future__ import annotations
+
+import re
+import urllib.parse
+from dataclasses import dataclass, field
+
+import pytest
+from homeassistant.const import CONF_HOST, CONF_PORT
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
+
+from custom_components.samsung_multi_room.const import (
+    CONF_MAX_VOLUME,
+    CONF_MODEL,
+    CONF_POWER_OPTIONS,
+    CONF_SOURCES,
+    DOMAIN,
+)
+
+HOST = "192.0.2.10"
+PORT = 55001
+MAC = "aa:bb:cc:dd:ee:ff"
+MODEL = "HW-K650"
+NAME = "Living room"
+
+
+def _answer(method: str, body: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?><UIC>'
+        f"<method>{method}</method><version>1.0</version><speakerip>{HOST}</speakerip>"
+        f'<user_identifier></user_identifier><response result="ok">{body}</response></UIC>'
+    )
+
+
+@dataclass
+class FakeSpeaker:
+    """State of the fake speaker."""
+
+    name: str = NAME
+    mac: str | None = MAC
+    power: bool = True
+    function: str = "hdmi1"
+    submode: str = "dlna"
+    volume: int = 10
+    mute: bool = False
+    radio_title: str = "Jazz &amp; Blues"
+    radio_thumbnail: str = "http://example.com/station.png"
+    reachable: bool = True
+    # Commands that get no answer, such as GetFunc while an external device is the source.
+    silent: set[str] = field(default_factory=set)
+    commands: list[str] = field(default_factory=list)
+
+    def handle(self, command: str) -> str:
+        name = re.search(r"<name>(.*?)</name>", command).group(1)
+        params = dict(re.findall(r'name="(.*?)" val="(.*?)"', command))
+        self.commands.append(name)
+        match name:
+            case "GetSpkName":
+                return _answer("SpkName", f"<spkname><![CDATA[{self.name}]]></spkname>")
+            case "GetMainInfo":
+                mac = f"<spkmacaddr>{self.mac}</spkmacaddr>" if self.mac else ""
+                return _answer("RequestDeviceInfo", f"{mac}<spkmodelname>{MODEL}</spkmodelname>")
+            case "GetPowerStatus":
+                return _answer("PowerStatus", f"<powerStatus>{int(self.power)}</powerStatus>")
+            case "SetPowerStatus":
+                self.power = params["powerStatus"] == "1"
+                return _answer("PowerStatus", f"<powerStatus>{int(self.power)}</powerStatus>")
+            case "GetFunc":
+                return _answer(
+                    "CurrentFunc",
+                    f"<function>{self.function}</function><submode>{self.submode}</submode>"
+                    "<connection></connection><devicename><![CDATA[]]></devicename>",
+                )
+            case "SetFunc":
+                self.function = params["function"]
+                return _answer("CurrentFunc", f"<function>{self.function}</function>")
+            case "GetVolume" | "SetVolume":
+                if name == "SetVolume":
+                    self.volume = int(params["volume"])
+                return _answer("VolumeLevel", f"<volume>{self.volume}</volume>")
+            case "GetMute" | "SetMute":
+                if name == "SetMute":
+                    self.mute = params["mute"] == "on"
+                return _answer("MuteStatus", f"<mute>{'on' if self.mute else 'off'}</mute>")
+            case "GetRadioInfo":
+                return (
+                    '<?xml version="1.0" encoding="UTF-8"?><CPM><method>RadioInfo</method>'
+                    f'<response result="ok"><cpname>TuneIn</cpname><title>{self.radio_title}</title>'
+                    f"<thumbnail><![CDATA[{self.radio_thumbnail}]]></thumbnail></response></CPM>"
+                )
+        raise AssertionError(f"Unexpected command {command}")
+
+
+@pytest.fixture(autouse=True)
+def auto_enable_custom_integrations(enable_custom_integrations):
+    """Load the integration from custom_components/."""
+    return
+
+
+@pytest.fixture
+def speaker(aioclient_mock) -> FakeSpeaker:
+    fake = FakeSpeaker()
+
+    async def respond(method, url, data):
+        if not fake.reachable:
+            raise TimeoutError
+        command = urllib.parse.unquote(url.query_string.removeprefix("cmd="))
+        name = re.search(r"<name>(.*?)</name>", command).group(1)
+        if name in fake.silent:
+            raise TimeoutError
+        return AiohttpClientMockResponse(method, url, text=fake.handle(command))
+
+    aioclient_mock.get(re.compile(rf"^http://{re.escape(HOST)}:{PORT}/"), side_effect=respond)
+    return fake
+
+
+def make_entry(**options) -> MockConfigEntry:
+    return MockConfigEntry(
+        domain=DOMAIN,
+        title=NAME,
+        unique_id=MAC,
+        data={CONF_HOST: HOST, CONF_PORT: PORT, CONF_MODEL: MODEL},
+        options={
+            CONF_MAX_VOLUME: 40,
+            CONF_POWER_OPTIONS: True,
+            CONF_SOURCES: ["bt", "hdmi1", "hdmi2", "optical", "wifi"],
+            **options,
+        },
+    )
