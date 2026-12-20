@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import urllib.parse
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import AiohttpClientMockResponse
 
+from custom_components.samsung_multi_room.api import METHODS
 from custom_components.samsung_multi_room.const import (
     CONF_MAX_VOLUME,
     CONF_MODEL,
@@ -62,6 +64,13 @@ class FakeSpeaker:
     played: list[str] = field(default_factory=list)
     playback: list[str] = field(default_factory=list)
     sleep_timer: tuple[str, int] | None = None
+    # Commands answered with result="ng", as the speaker does for what it refuses.
+    refuse: set[str] = field(default_factory=set)
+    # Stops answering once it's off, as many speakers do in standby.
+    silent_when_off: bool = False
+    # Requests in progress, and the most there were at once.
+    in_flight: int = 0
+    max_in_flight: int = 0
     # SetPowerStatus only switches it on with <pwron>on</pwron> in front.
     needs_pwron: bool = False
     # Commands sent with <pwron>on</pwron> in front.
@@ -155,6 +164,16 @@ def speaker(aioclient_mock) -> FakeSpeaker:
     fake = FakeSpeaker()
 
     async def respond(method, url, data):
+        fake.in_flight += 1
+        fake.max_in_flight = max(fake.max_in_flight, fake.in_flight)
+        try:
+            # Let other requests start, so requests sent at once overlap.
+            await asyncio.sleep(0)
+            return await _respond(method, url)
+        finally:
+            fake.in_flight -= 1
+
+    async def _respond(method, url):
         if not fake.reachable:
             raise TimeoutError
         command = urllib.parse.unquote(url.query_string.removeprefix("cmd="))
@@ -165,6 +184,17 @@ def speaker(aioclient_mock) -> FakeSpeaker:
             fake.ignore[name] -= 1
             fake.commands.append(f"ignored {name}")
             raise TimeoutError
+        if fake.silent_when_off and not fake.power:
+            raise TimeoutError
+        if name in fake.refuse:
+            fake.commands.append(f"refused {name}")
+            return AiohttpClientMockResponse(
+                method,
+                url,
+                text=_answer(METHODS.get(name, name), "<errCode>not supported</errCode>").replace(
+                    'result="ok"', 'result="ng"'
+                ),
+            )
         if fake.misdirected:
             fake.misdirected -= 1
             return AiohttpClientMockResponse(method, url, text=fake.handle("<name>GetVolume</name>"))

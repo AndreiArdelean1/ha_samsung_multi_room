@@ -122,3 +122,31 @@ async def test_playback_commands(api: SamsungMultiRoomApi, speaker) -> None:
     assert speaker.sleep_timer == ("off", 0)
 
     assert await api.async_get_woofer_level() == -3
+
+
+async def test_refused_command_raises(api: SamsungMultiRoomApi, speaker) -> None:
+    speaker.refuse = {"SetFunc", "SetUrlPlayback", "GetVolume"}
+    with pytest.raises(SamsungMultiRoomError, match="refused SetFunc: not supported"):
+        await api.async_set_source("aux")
+    with pytest.raises(SamsungMultiRoomError, match="refused SetUrlPlayback"):
+        await api.async_play_url("http://example.com/a.mp3")
+    with pytest.raises(SamsungMultiRoomError, match="refused GetVolume"):
+        await api.async_get_volume()
+
+
+async def test_info_asks_one_thing_at_a_time(api: SamsungMultiRoomApi, speaker) -> None:
+    await api.async_get_info()
+    assert speaker.max_in_flight == 1
+
+
+async def test_info_asks_again_for_missing_mac(api: SamsungMultiRoomApi, speaker) -> None:
+    speaker.ignore = {"GetMainInfo": 1}
+    info = await api.async_get_info()
+    assert info.mac == MAC
+    assert speaker.commands.count("GetMainInfo") == 1
+
+
+async def test_info_without_name(api: SamsungMultiRoomApi, speaker) -> None:
+    speaker.silent.add("GetSpkName")
+    info = await api.async_get_info()
+    assert (info.name, info.mac) == (None, MAC)

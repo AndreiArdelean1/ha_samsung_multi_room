@@ -19,6 +19,8 @@ import aiohttp
 from .const import _LOGGER
 
 DEFAULT_TIMEOUT = 10
+# For each request while adding a speaker, so an unreachable one is reported quickly.
+INFO_TIMEOUT = 5
 # GetFunc gets no answer while an external device (such as the TV over
 # HDMI-CEC) is the source, so it must not hold up every update for long.
 SOURCE_TIMEOUT = 2
@@ -43,11 +45,20 @@ METHODS = {
 POWER_ON_PREFIX = "<pwron>on</pwron>"
 
 _RESPONSE_OK = re.compile(r'<response result="ok">(.*?)</response>', re.DOTALL)
+_RESPONSE_NG = re.compile(r'<response result="ng">(.*?)</response>', re.DOTALL)
 _CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
 
 
 class SamsungMultiRoomError(Exception):
     """The speaker didn't answer, or its answer couldn't be read."""
+
+
+def _raise_if_refused(host: str, name: str, text: str) -> None:
+    """Raise if the speaker answered ``<response result="ng">``, as it does for a command it refuses."""
+    refused = _RESPONSE_NG.search(text)
+    if refused is not None:
+        reason = find_value(refused.group(1), "errCode") or "no reason given"
+        raise SamsungMultiRoomError(f"{host} refused {name}: {reason}")
 
 
 def find_value(xml: str, tag: str) -> str | None:
@@ -156,6 +167,7 @@ class SamsungMultiRoomApi:
             _LOGGER.debug("Asking %s for %s again: got the answer to %s", self.host, name, method)
         else:
             raise SamsungMultiRoomError(f"{self.host} kept answering {name} with the answer to another command")
+        _raise_if_refused(self.host, name, text)
         match = _RESPONSE_OK.search(text)
         if match is None:
             raise SamsungMultiRoomError(f"{self.host} gave no usable answer to {name}")
@@ -181,26 +193,39 @@ class SamsungMultiRoomApi:
         for prop, value in params:
             value_type = "str" if isinstance(value, str) else "dec"
             command += f'<p type="{value_type}" name="{prop}" val="{html.escape(str(value), quote=True)}"/>'
-        await self._request(service, command, timeout)
+        _raise_if_refused(self.host, name, await self._request(service, command, timeout))
 
     async def async_get_info(self) -> SpeakerInfo:
-        """Return what the speaker says about itself. Raises if the speaker can't be reached."""
-        name, main_info, features = await asyncio.gather(
-            self._get_value("UIC", "GetSpkName", "spkname"),
-            self._get("UIC", "GetMainInfo"),
-            self._get("UIC", "GetFeature"),
-            return_exceptions=True,
-        )
-        if isinstance(name, BaseException) and isinstance(main_info, BaseException):
-            raise name
-        if isinstance(main_info, BaseException):
-            main_info = ""
+        """Return what the speaker says about itself. Raises if the speaker can't be reached.
+
+        The requests go one at a time: asked several things at once, the speaker
+        may drop one or hand it the answer to another.
+        """
+        name_error: SamsungMultiRoomError | None = None
+        try:
+            name: str | None = await self._get_value("UIC", "GetSpkName", "spkname", INFO_TIMEOUT)
+        except SamsungMultiRoomError as err:
+            name, name_error = None, err
+        main_info = await self._get_or_none("UIC", "GetMainInfo")
+        if main_info is None and name_error is not None:
+            raise name_error
+        if not find_value(main_info or "", "spkmacaddr"):
+            # The MAC address identifies the speaker, so ask once more before going without.
+            main_info = await self._get_or_none("UIC", "GetMainInfo") or main_info
+        features = await self._get_or_none("UIC", "GetFeature")
         return SpeakerInfo(
-            name=None if isinstance(name, BaseException) else name or None,
-            mac=find_value(main_info, "spkmacaddr") or None,
-            model=find_value(main_info, "spkmodelname") or None,
-            features=None if isinstance(features, BaseException) else parse_features(features),
+            name=name or None,
+            mac=find_value(main_info or "", "spkmacaddr") or None,
+            model=find_value(main_info or "", "spkmodelname") or None,
+            features=None if features is None else parse_features(features),
         )
+
+    async def _get_or_none(self, service: str, name: str) -> str | None:
+        try:
+            return await self._get(service, name, INFO_TIMEOUT)
+        except SamsungMultiRoomError as err:
+            _LOGGER.debug("%s", err)
+            return None
 
     async def async_get_power(self, timeout: float = DEFAULT_TIMEOUT) -> bool:
         return await self._get_value("UIC", "GetPowerStatus", "powerStatus", timeout) == "1"
@@ -208,8 +233,8 @@ class SamsungMultiRoomApi:
     async def async_set_power(self, on: bool, timeout: float = DEFAULT_TIMEOUT, *, power_on: bool = False) -> None:
         await self._set("UIC", "SetPowerStatus", ("powerStatus", 1 if on else 0), power_on=power_on, timeout=timeout)
 
-    async def async_get_volume(self) -> int:
-        value = await self._get_value("UIC", "GetVolume", "volume")
+    async def async_get_volume(self, timeout: float = DEFAULT_TIMEOUT) -> int:
+        value = await self._get_value("UIC", "GetVolume", "volume", timeout)
         try:
             return int(value)
         except ValueError as err:
@@ -218,8 +243,8 @@ class SamsungMultiRoomApi:
     async def async_set_volume(self, volume: int) -> None:
         await self._set("UIC", "SetVolume", ("volume", int(volume)))
 
-    async def async_get_muted(self) -> bool:
-        return await self._get_value("UIC", "GetMute", "mute") == "on"
+    async def async_get_muted(self, timeout: float = DEFAULT_TIMEOUT) -> bool:
+        return await self._get_value("UIC", "GetMute", "mute", timeout) == "on"
 
     async def async_set_muted(self, muted: bool) -> None:
         await self._set("UIC", "SetMute", ("mute", "on" if muted else "off"))
@@ -238,13 +263,14 @@ class SamsungMultiRoomApi:
         """Play an audio file or stream. The speaker switches on for it."""
         if "]]>" in url:
             raise SamsungMultiRoomError(f"Can't send this URL to the speaker: {url}")
-        await self._request(
+        answer = await self._request(
             "UIC",
             f"{POWER_ON_PREFIX}<name>SetUrlPlayback</name>"
             f'<p type="cdata" name="url" val="empty"><![CDATA[{url}]]></p>'
             '<p type="dec" name="buffersize" val="0"/><p type="dec" name="seektime" val="0"/>'
             '<p type="dec" name="resume" val="1"/>',
         )
+        _raise_if_refused(self.host, "SetUrlPlayback", answer)
 
     async def async_pause(self) -> None:
         await self._set("UIC", "SetPlaybackControl", ("playbackcontrol", "pause"))
@@ -263,21 +289,21 @@ class SamsungMultiRoomApi:
         option = "start" if seconds > 0 else "off"
         await self._set("UIC", "SetSleepTimer", ("option", option), ("sleeptime", max(seconds, 0)))
 
-    async def async_get_woofer_level(self) -> int:
-        value = await self._get_value("UIC", "GetWooferLevel", "level")
+    async def async_get_woofer_level(self, timeout: float = DEFAULT_TIMEOUT) -> int:
+        value = await self._get_value("UIC", "GetWooferLevel", "level", timeout)
         try:
             return int(value)
         except ValueError as err:
             raise SamsungMultiRoomError(f"{self.host} reported the subwoofer level {value!r}") from err
 
-    async def async_get_software_version(self) -> str:
-        return await self._get_value("UIC", "GetSoftwareVersion", "displayversion")
+    async def async_get_software_version(self, timeout: float = DEFAULT_TIMEOUT) -> str:
+        return await self._get_value("UIC", "GetSoftwareVersion", "displayversion", timeout)
 
     async def async_get_raw(self, service: str, name: str) -> str:
         """Return the speaker's answer to a command as it is, for diagnostics."""
         return await self._request(service, f"<name>{name}</name>")
 
-    async def async_get_radio_info(self) -> tuple[str | None, str | None]:
+    async def async_get_radio_info(self, timeout: float = DEFAULT_TIMEOUT) -> tuple[str | None, str | None]:
         """Return the title and the picture URL of the internet radio station that is playing."""
-        text = await self._request("CPM", "<name>GetRadioInfo</name>")
+        text = await self._request("CPM", "<name>GetRadioInfo</name>", timeout)
         return find_value(text, "title") or None, find_value(text, "thumbnail") or None

@@ -193,3 +193,16 @@ async def test_dhcp_ignores_unknown_device(hass: HomeAssistant, speaker) -> None
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "not_supported"
+
+
+async def test_reconfigure_keeps_host_based_unique_id(hass: HomeAssistant, speaker) -> None:
+    # A speaker added without a MAC address: its entity and device ids come from its first host.
+    speaker.mac = None
+    entry = MockConfigEntry(domain=DOMAIN, unique_id="192.0.2.99", data={CONF_HOST: "192.0.2.99", CONF_PORT: PORT})
+    entry.add_to_hass(hass)
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: HOST, CONF_PORT: PORT})
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_HOST] == HOST
+    assert entry.unique_id == "192.0.2.99"
+    await hass.async_block_till_done()

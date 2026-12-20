@@ -160,13 +160,12 @@ class SamsungMultiRoomConfigFlow(ConfigFlow, domain=DOMAIN):
             user_input = {**user_input, CONF_HOST: user_input[CONF_HOST].strip()}
             errors, info = await self._async_connect(user_input)
             if info is not None:
-                unique_id = _unique_id(info, user_input[CONF_HOST])
                 if _is_mac(entry.unique_id):
-                    await self.async_set_unique_id(unique_id)
+                    await self.async_set_unique_id(_unique_id(info, user_input[CONF_HOST]))
                     self._abort_if_unique_id_mismatch(reason="wrong_device")
-                return self.async_update_reload_and_abort(
-                    entry, unique_id=unique_id, data_updates={**user_input, **_speaker_data(info)}
-                )
+                # A speaker added without a MAC address keeps its first host as
+                # unique id: the entity and device ids come from it.
+                return self.async_update_reload_and_abort(entry, data_updates={**user_input, **_speaker_data(info)})
 
         return self.async_show_form(
             step_id="reconfigure",

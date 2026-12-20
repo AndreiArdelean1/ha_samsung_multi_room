@@ -52,7 +52,8 @@ async def _setup(hass: HomeAssistant, **options):
 
 async def _tick(hass: HomeAssistant) -> None:
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=11))
-    await hass.async_block_till_done()
+    # Scheduled updates run as background tasks.
+    await hass.async_block_till_done(wait_background_tasks=True)
 
 
 async def _call(hass: HomeAssistant, service: str, **data) -> None:
@@ -213,6 +214,44 @@ async def test_no_woofer_sensor_without_subwoofer(hass: HomeAssistant, speaker) 
     await hass.async_block_till_done()
     assert hass.states.get(WOOFER_ID) is None
     assert "GetWooferLevel" not in speaker.commands
+
+
+async def test_refused_command_keeps_state(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass, sources=["aux", "hdmi1"])
+    speaker.refuse = {"SetFunc"}
+    with pytest.raises(HomeAssistantError, match="not supported"):
+        await _call(hass, "select_source", source="aux")
+    assert hass.states.get(ENTITY_ID).attributes[ATTR_INPUT_SOURCE] == "hdmi1"
+
+
+async def test_turn_off_speaker_that_goes_silent(hass: HomeAssistant, speaker, fast_power) -> None:
+    speaker.silent_when_off = True
+    await _setup(hass)
+    await _call(hass, "turn_off")
+    assert speaker.power is False
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+
+async def test_unanswered_optional_reads_stop(hass: HomeAssistant, speaker) -> None:
+    speaker.silent |= {"GetWooferLevel", "GetSoftwareVersion"}
+    await _setup(hass)
+    for _ in range(coordinator.OPTIONAL_READ_ATTEMPTS + 2):
+        await _tick(hass)
+    speaker.silent.clear()
+    speaker.commands.clear()
+    await _tick(hass)
+    assert "GetWooferLevel" not in speaker.commands
+    assert "GetSoftwareVersion" not in speaker.commands
+    assert "GetVolume" in speaker.commands
+
+
+async def test_poll_reads_use_short_timeout(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+    with patch.object(
+        coordinator.SamsungMultiRoomApi, "async_get_volume", autospec=True, return_value=10
+    ) as get_volume:
+        await _tick(hass)
+    assert get_volume.call_args.args[1] == coordinator.POLL_TIMEOUT
 
 
 async def test_command_error(hass: HomeAssistant, speaker) -> None:

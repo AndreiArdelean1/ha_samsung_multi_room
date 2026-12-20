@@ -43,6 +43,14 @@ POWER_POLL_INTERVAL = 1.0
 POWER_RESEND_INTERVAL = 4.0
 POWER_REQUEST_TIMEOUT = 3.0
 
+# How long each read of an update may take. An update holds the lock that
+# switching power needs, so a speaker ignoring some reads mustn't stall it.
+POLL_TIMEOUT = 3.0
+# After this many failed reads in a row while the speaker is on, the subwoofer
+# level and the firmware version are no longer asked for: the speaker
+# doesn't have them. Reloading the entry asks again.
+OPTIONAL_READ_ATTEMPTS = 5
+
 
 async def _or_none[T](request: Awaitable[T]) -> T | None:
     try:
@@ -66,6 +74,8 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
         # Keeps updates from reading the speaker while its power is switched.
         self._lock = asyncio.Lock()
         self.sw_version: str | None = None
+        self._woofer_failures = 0
+        self._sw_version_failures = 0
 
     @property
     def device_identifier(self) -> tuple[str, str]:
@@ -85,6 +95,7 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
         deadline = loop.time() + POWER_TIMEOUT
         next_send = loop.time()
         attempt = 0
+        sent = False
         while True:
             if loop.time() >= next_send:
                 # SetPowerStatus sets a state rather than toggling it, so sending it again is safe.
@@ -95,12 +106,17 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
                 except SamsungMultiRoomError as err:
                     _LOGGER.debug("%s", err)
                 attempt += 1
+                sent = True
                 next_send = loop.time() + POWER_RESEND_INTERVAL
             try:
                 if await self.api.async_get_power(POWER_REQUEST_TIMEOUT) == on:
                     return
             except SamsungMultiRoomError as err:
                 _LOGGER.debug("%s", err)
+                if not on and sent:
+                    # Many speakers stop answering in standby. Updates count that as
+                    # off, so turning off counts it as done.
+                    return
             if loop.time() >= deadline:
                 raise SamsungMultiRoomError(
                     f"{self.api.host} didn't turn {'on' if on else 'off'} within {POWER_TIMEOUT:.0f} s"
@@ -110,14 +126,15 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
     async def _async_update_data(self) -> SpeakerState:
         async with self._lock:
             state = await self._async_read_state()
-        if state.is_on and self.sw_version is None:
+        if state.is_on and self.sw_version is None and self._sw_version_failures < OPTIONAL_READ_ATTEMPTS:
             await self._async_read_sw_version()
         return state
 
     async def _async_read_sw_version(self) -> None:
         """Show the firmware version on the device. A speaker in standby may not say, so it's read once it's on."""
-        version = await _or_none(self.api.async_get_software_version())
+        version = await _or_none(self.api.async_get_software_version(POLL_TIMEOUT))
         if version is None:
+            self._sw_version_failures += 1
             return
         self.sw_version = version
         device_registry = dr.async_get(self.hass)
@@ -145,8 +162,8 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
             if source is None:
                 return OFF
 
-        volume = await _or_none(self.api.async_get_volume())
-        muted = await _or_none(self.api.async_get_muted())
+        volume = await _or_none(self.api.async_get_volume(POLL_TIMEOUT))
+        muted = await _or_none(self.api.async_get_muted(POLL_TIMEOUT))
 
         state = SpeakerState(is_on=True, volume=volume, muted=muted)
         if source is not None:
@@ -161,15 +178,19 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
             if state.muted is None:
                 state = replace(state, muted=previous.muted)
 
-        if self.has_woofer:
-            woofer = await _or_none(self.api.async_get_woofer_level())
-            if woofer is None and previous is not None:
-                woofer = previous.woofer_level
+        if self.has_woofer and self._woofer_failures < OPTIONAL_READ_ATTEMPTS:
+            woofer = await _or_none(self.api.async_get_woofer_level(POLL_TIMEOUT))
+            if woofer is None:
+                self._woofer_failures += 1
+                if previous is not None:
+                    woofer = previous.woofer_level
+            else:
+                self._woofer_failures = 0
             state = replace(state, woofer_level=woofer)
 
         if state.source == "wifi" and state.submode == "cp":
             # A streaming service (such as TuneIn) is playing.
-            radio = await _or_none(self.api.async_get_radio_info())
+            radio = await _or_none(self.api.async_get_radio_info(POLL_TIMEOUT))
             if radio is not None:
                 title, image = radio
                 state = replace(state, media_title=title, media_image_url=image)
