@@ -1,0 +1,7 @@
+{
+  "name": "Samsung Multi Room",
+  "render_readme": true,
+  "zip_release": true,
+  "filename": "samsung_multi_room.zip",
+  "homeassistant": "2026.10.0"
+}

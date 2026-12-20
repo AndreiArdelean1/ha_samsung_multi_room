@@ -1,0 +1,123 @@
+{
+    "title": "Samsung Multi Room",
+    "config": {
+        "step": {
+            "user": {
+                "title": "Add a Samsung speaker",
+                "description": "Enter the address of the speaker or soundbar. Give it a fixed address in your router, so it keeps it.",
+                "data": {
+                    "host": "Host",
+                    "port": "Port"
+                },
+                "data_description": {
+                    "host": "IP address or host name of the speaker.",
+                    "port": "Leave it at 55001 unless you know your speaker uses another port."
+                }
+            },
+            "reconfigure": {
+                "title": "Change the speaker's address",
+                "data": {
+                    "host": "Host",
+                    "port": "Port"
+                },
+                "data_description": {
+                    "host": "IP address or host name of the speaker.",
+                    "port": "Leave it at 55001 unless you know your speaker uses another port."
+                }
+            }
+        },
+        "error": {
+            "cannot_connect": "The speaker doesn't answer at this address. Check that it's on and on the same network.",
+            "unknown": "Something unexpected went wrong. The log has the details."
+        },
+        "abort": {
+            "already_configured": "This speaker is already set up.",
+            "cannot_connect": "The speaker doesn't answer at this address.",
+            "unknown": "Something unexpected went wrong. The log has the details.",
+            "reconfigure_successful": "The new address is saved.",
+            "not_supported": "This device isn't a speaker that's set up.",
+            "wrong_device": "A different speaker answers at this address."
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Speaker options",
+                "data": {
+                    "max_volume": "Maximum volume",
+                    "power_options": "Power on and off",
+                    "sources": "Sources"
+                },
+                "data_description": {
+                    "max_volume": "The speaker's volume level that 100 % in Home Assistant stands for. Many soundbars go up to 100, which is far too loud.",
+                    "power_options": "Turn off for speakers that can't be switched on and off over the network. They show as on while they report a source.",
+                    "sources": "The sources to choose from. Pick the ones your speaker has."
+                }
+            }
+        },
+        "error": {
+            "no_sources": "Pick at least one source."
+        }
+    },
+    "selector": {
+        "sources": {
+            "options": {
+                "aux": "AUX",
+                "bt": "Bluetooth",
+                "hdmi": "HDMI",
+                "hdmi1": "HDMI 1",
+                "hdmi2": "HDMI 2",
+                "optical": "Optical",
+                "soundshare": "TV SoundConnect",
+                "wifi": "Wi-Fi"
+            }
+        }
+    },
+    "exceptions": {
+        "command_failed": {
+            "message": "The speaker didn't carry out the command: {error}"
+        },
+        "turn_on_failed": {
+            "message": "Turning the speaker on failed ({error}). A speaker in deep standby can't be woken over the network."
+        },
+        "turn_off_failed": {
+            "message": "Turning the speaker off failed ({error})."
+        },
+        "unknown_source": {
+            "message": "{source} isn't one of this speaker's sources: {sources}. Add it in the integration's options."
+        }
+    },
+    "issues": {
+        "deprecated_yaml_import_issue_cannot_connect": {
+            "title": "The Samsung Multi Room YAML configuration couldn't be imported",
+            "description": "The speaker at {host} in configuration.yaml didn't answer, so it couldn't be moved to the UI.\n\nMake sure it's on and reachable, then restart Home Assistant to try again, or add it under **Settings → Devices & services** and remove the `samsung_multi_room` entry from configuration.yaml."
+        },
+        "deprecated_yaml_import_issue_unknown": {
+            "title": "The Samsung Multi Room YAML configuration couldn't be imported",
+            "description": "Something unexpected went wrong while importing the speaker at {host} from configuration.yaml. The log has the details.\n\nAdd the speaker under **Settings → Devices & services** and remove the `samsung_multi_room` entry from configuration.yaml."
+        }
+    },
+    "entity": {
+        "sensor": {
+            "woofer_level": {
+                "name": "Subwoofer level"
+            }
+        }
+    },
+    "services": {
+        "set_sleep_timer": {
+            "name": "Set sleep timer",
+            "description": "Switches the speaker off after the given time.",
+            "fields": {
+                "minutes": {
+                    "name": "Minutes",
+                    "description": "How long until the speaker switches off."
+                }
+            }
+        },
+        "clear_sleep_timer": {
+            "name": "Clear sleep timer",
+            "description": "Cancels the speaker's sleep timer."
+        }
+    }
+}
