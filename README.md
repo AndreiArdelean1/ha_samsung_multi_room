@@ -22,6 +22,7 @@ Each speaker becomes a device with one media player entity.
 | Volume, volume up and down, mute | The volume scale follows the **Maximum volume** option |
 | Source | The sources chosen in the options |
 | Now playing | Station name and picture while internet radio (such as TuneIn) plays |
+| Device details | Model and firmware version, as the speaker reports them |
 
 ## Installation
 
@@ -35,7 +36,7 @@ Each speaker becomes a device with one media player entity.
 
 ### By hand
 
-The integration needs Home Assistant 2025.2 or newer. Download `samsung_multi_room.zip` from the
+The integration needs Home Assistant 2026.10 or newer. Download `samsung_multi_room.zip` from the
 [latest release](https://github.com/AndreiArdelean1/ha_samsung_multi_room/releases/latest) and unpack it into
 `custom_components/samsung_multi_room` in your Home Assistant configuration folder:
 
@@ -55,8 +56,9 @@ Then restart Home Assistant.
 Or go to **Settings → Devices & services → Add integration** and pick **Samsung Multi Room**.
 
 Enter the speaker's IP address. Leave the port at 55001 unless you know your speaker uses another one. The speaker
-must be on when you add it. Give it a fixed address in your router. If the address changes anyway, open the
-integration's menu (⋮) and choose **Reconfigure**.
+must be on when you add it. If its address changes later, Home Assistant usually notices through DHCP and updates
+it. If it doesn't (for example when the speaker is on a cable and reports a different MAC address), give the speaker
+a fixed address in your router, then open the integration's menu (⋮) and choose **Reconfigure**.
 
 ### Options
 
@@ -98,8 +100,10 @@ restart Home Assistant, or add the speaker from the UI.
   woken this way: if it has a network standby setting, turn that on.
 - **The speaker shows as off although it's on.** A speaker that doesn't answer counts as off, because many stop
   answering in standby. Check that its address hasn't changed, and use **Reconfigure** if it has.
-- **Reporting a problem:** open an [issue](https://github.com/AndreiArdelean1/ha_samsung_multi_room/issues). Include
-  your speaker's model and the log with debug logging turned on for the integration.
+- **Reporting a problem:** open an [issue](https://github.com/AndreiArdelean1/ha_samsung_multi_room/issues) and
+  attach the integration's diagnostics (device page → ⋮ → Download diagnostics). They include the speaker's answers
+  to the integration's requests, with its IP and MAC addresses removed. A log with debug logging turned on for the
+  integration helps too.
 
 ## Contributing
 

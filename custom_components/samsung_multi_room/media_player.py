@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
-import voluptuous as vol
+import probatio
 from homeassistant.components.media_player import (
     PLATFORM_SCHEMA as MEDIA_PLAYER_PLATFORM_SCHEMA,
 )
@@ -50,15 +50,18 @@ from .coordinator import SamsungMultiRoomCoordinator
 # The YAML configuration of version 1, still read once to import it.
 PLATFORM_SCHEMA = MEDIA_PLAYER_PLATFORM_SCHEMA.extend(
     {
-        vol.Required(CONF_HOST): cv.string,
-        vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
-        vol.Optional(CONF_PORT, default=DEFAULT_PORT): cv.port,
-        vol.Optional(CONF_MAX_VOLUME, default=DEFAULT_MAX_VOLUME): vol.All(
-            vol.Coerce(int), vol.Range(min=MIN_MAX_VOLUME, max=MAX_MAX_VOLUME)
+        probatio.Required(CONF_HOST): cv.string,
+        probatio.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
+        probatio.Optional(CONF_PORT, default=DEFAULT_PORT): cv.port,
+        probatio.Optional(CONF_MAX_VOLUME, default=DEFAULT_MAX_VOLUME): probatio.All(
+            probatio.Coerce(int), probatio.Range(min=MIN_MAX_VOLUME, max=MAX_MAX_VOLUME)
         ),
-        vol.Optional(CONF_POWER_OPTIONS, default=DEFAULT_POWER_OPTIONS): cv.boolean,
+        probatio.Optional(CONF_POWER_OPTIONS, default=DEFAULT_POWER_OPTIONS): cv.boolean,
     }
 )
+
+# The coordinator does the polling, and commands may run side by side.
+PARALLEL_UPDATES = 0
 
 BASE_FEATURES = (
     MediaPlayerEntityFeature.VOLUME_SET
@@ -126,14 +129,15 @@ class SamsungMultiRoomMediaPlayer(CoordinatorEntity[SamsungMultiRoomCoordinator]
         self._attr_source_list = sorted(entry.options.get(CONF_SOURCES, DEFAULT_SOURCES))
         self._attr_supported_features = BASE_FEATURES | (POWER_FEATURES if coordinator.power_options else 0)
 
-        unique_id = entry.unique_id or entry.entry_id
+        unique_id = coordinator.device_identifier[1]
         self._attr_unique_id = unique_id
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, unique_id)},
+            identifiers={coordinator.device_identifier},
             connections={(CONNECTION_NETWORK_MAC, unique_id)} if ":" in unique_id else set(),
             manufacturer="Samsung",
             model=entry.data.get(CONF_MODEL),
             name=entry.title,
+            sw_version=coordinator.sw_version,
         )
 
     @property

@@ -24,6 +24,7 @@ PORT = 55001
 MAC = "aa:bb:cc:dd:ee:ff"
 MODEL = "HW-K650"
 NAME = "Living room"
+SW_VERSION = "T-HK650WWB-1012.3"
 
 
 def _answer(method: str, body: str) -> str:
@@ -66,6 +67,11 @@ class FakeSpeaker:
             case "GetMainInfo":
                 mac = f"<spkmacaddr>{self.mac}</spkmacaddr>" if self.mac else ""
                 return _answer("RequestDeviceInfo", f"{mac}<spkmodelname>{MODEL}</spkmodelname>")
+            case "GetSoftwareVersion":
+                return _answer(
+                    "SoftwareVersion",
+                    f"<version>{SW_VERSION}</version><displayversion>{SW_VERSION}</displayversion>",
+                )
             case "GetPowerStatus":
                 return _answer("PowerStatus", f"<powerStatus>{int(self.power)}</powerStatus>")
             case "SetPowerStatus":

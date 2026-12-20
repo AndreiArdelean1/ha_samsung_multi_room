@@ -3,5 +3,5 @@
   "render_readme": true,
   "zip_release": true,
   "filename": "samsung_multi_room.zip",
-  "homeassistant": "2025.2.0"
+  "homeassistant": "2026.10.0"
 }

@@ -170,6 +170,13 @@ class SamsungMultiRoomApi:
     async def async_set_source(self, source: str) -> None:
         await self._set("UIC", "SetFunc", "function", source)
 
+    async def async_get_software_version(self) -> str:
+        return await self._get_value("UIC", "GetSoftwareVersion", "displayversion")
+
+    async def async_get_raw(self, service: str, name: str) -> str:
+        """Return the speaker's answer to a command as it is, for diagnostics."""
+        return await self._request(service, f"<name>{name}</name>")
+
     async def async_get_radio_info(self) -> tuple[str | None, str | None]:
         """Return the title and the picture URL of the internet radio station that is playing."""
         text = await self._request("CPM", "<name>GetRadioInfo</name>")

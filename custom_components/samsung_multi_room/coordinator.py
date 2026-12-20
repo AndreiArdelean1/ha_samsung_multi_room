@@ -8,10 +8,11 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .api import SamsungMultiRoomApi, SamsungMultiRoomError
-from .const import _LOGGER, CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS, SCAN_INTERVAL
+from .const import _LOGGER, CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS, DOMAIN, SCAN_INTERVAL
 
 if TYPE_CHECKING:
     from . import SamsungMultiRoomConfigEntry
@@ -61,6 +62,11 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
         self.power_options: bool = entry.options.get(CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS)
         # Keeps updates from reading the speaker while its power is switched.
         self._lock = asyncio.Lock()
+        self.sw_version: str | None = None
+
+    @property
+    def device_identifier(self) -> tuple[str, str]:
+        return (DOMAIN, self.config_entry.unique_id or self.config_entry.entry_id)
 
     async def async_set_power(self, on: bool) -> None:
         """Switch the speaker on or off, and wait until it reports the new state.
@@ -96,7 +102,21 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
 
     async def _async_update_data(self) -> SpeakerState:
         async with self._lock:
-            return await self._async_read_state()
+            state = await self._async_read_state()
+        if state.is_on and self.sw_version is None:
+            await self._async_read_sw_version()
+        return state
+
+    async def _async_read_sw_version(self) -> None:
+        """Show the firmware version on the device. A speaker in standby may not say, so it's read once it's on."""
+        version = await _or_none(self.api.async_get_software_version())
+        if version is None:
+            return
+        self.sw_version = version
+        device_registry = dr.async_get(self.hass)
+        device = device_registry.async_get_device_by_identifier(self.device_identifier, self.config_entry.entry_id)
+        if device is not None and device.sw_version != version:
+            device_registry.async_update_device(device.id, sw_version=version)
 
     async def _async_read_state(self) -> SpeakerState:
         previous = self.data

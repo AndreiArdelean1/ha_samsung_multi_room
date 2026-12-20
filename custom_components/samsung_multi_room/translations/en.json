@@ -35,6 +35,7 @@
             "cannot_connect": "The speaker doesn't answer at this address.",
             "unknown": "Something unexpected went wrong. The log has the details.",
             "reconfigure_successful": "The new address is saved.",
+            "not_supported": "This device isn't a speaker that's set up.",
             "wrong_device": "A different speaker answers at this address."
         }
     },

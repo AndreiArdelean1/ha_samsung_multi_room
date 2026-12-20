@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+import probatio
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
@@ -18,6 +18,7 @@ from homeassistant.helpers.selector import (
     SelectSelector,
     SelectSelectorConfig,
 )
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 
 from .api import SamsungMultiRoomApi, SamsungMultiRoomError, SpeakerInfo
 from .const import (
@@ -37,10 +38,10 @@ from .const import (
     MIN_MAX_VOLUME,
 )
 
-CONNECTION_SCHEMA = vol.Schema(
+CONNECTION_SCHEMA = probatio.Schema(
     {
-        vol.Required(CONF_HOST): str,
-        vol.Required(CONF_PORT, default=DEFAULT_PORT): cv.port,
+        probatio.Required(CONF_HOST): str,
+        probatio.Required(CONF_PORT, default=DEFAULT_PORT): cv.port,
     }
 )
 
@@ -121,6 +122,13 @@ class SamsungMultiRoomConfigFlow(ConfigFlow, domain=DOMAIN):
             },
         )
 
+    async def async_step_dhcp(self, discovery_info: DhcpServiceInfo) -> ConfigFlowResult:
+        """Follow a set-up speaker to its new address when DHCP gives it one."""
+        await self.async_set_unique_id(format_mac(discovery_info.macaddress))
+        self._abort_if_unique_id_configured(updates={CONF_HOST: discovery_info.ip})
+        # The manifest only matches speakers that are set up already.
+        return self.async_abort(reason="not_supported")
+
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Change the speaker's address."""
         entry = self._get_reconfigure_entry()
@@ -145,12 +153,12 @@ class SamsungMultiRoomConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlowWithReload:
         return SamsungMultiRoomOptionsFlow()
 
 
-class SamsungMultiRoomOptionsFlow(OptionsFlow):
-    """Options: volume scale, power commands and sources."""
+class SamsungMultiRoomOptionsFlow(OptionsFlowWithReload):
+    """Options: volume scale, power commands and sources. Saving them reloads the entry."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -161,13 +169,13 @@ class SamsungMultiRoomOptionsFlow(OptionsFlow):
             else:
                 return self.async_create_entry(data=user_input)
 
-        schema = vol.Schema(
+        schema = probatio.Schema(
             {
-                vol.Required(CONF_MAX_VOLUME): NumberSelector(
+                probatio.Required(CONF_MAX_VOLUME): NumberSelector(
                     NumberSelectorConfig(min=MIN_MAX_VOLUME, max=MAX_MAX_VOLUME, step=1, mode=NumberSelectorMode.BOX)
                 ),
-                vol.Required(CONF_POWER_OPTIONS): bool,
-                vol.Required(CONF_SOURCES): SelectSelector(
+                probatio.Required(CONF_POWER_OPTIONS): bool,
+                probatio.Required(CONF_SOURCES): SelectSelector(
                     SelectSelectorConfig(options=ALL_SOURCES, multiple=True, translation_key=CONF_SOURCES)
                 ),
             }

@@ -32,7 +32,7 @@ from pytest_homeassistant_custom_component.common import async_fire_time_changed
 from custom_components.samsung_multi_room import coordinator
 from custom_components.samsung_multi_room.const import DOMAIN
 
-from .conftest import HOST, MAC, MODEL, make_entry
+from .conftest import HOST, MAC, MODEL, SW_VERSION, make_entry
 
 ENTITY_ID = "media_player.living_room"
 
@@ -72,6 +72,22 @@ async def test_entity_and_device(hass: HomeAssistant, speaker) -> None:
     assert device.model == MODEL
     assert device.manufacturer == "Samsung"
     assert (dr.CONNECTION_NETWORK_MAC, MAC) in device.connections
+    assert device.sw_version == SW_VERSION
+
+
+async def test_firmware_version_read_once_speaker_is_on(hass: HomeAssistant, speaker) -> None:
+    speaker.power = False
+    entry = await _setup(hass)
+    entity = er.async_get(hass).async_get(ENTITY_ID)
+    assert dr.async_get(hass).async_get(entity.device_id).sw_version is None
+    assert "GetSoftwareVersion" not in speaker.commands
+
+    speaker.power = True
+    await _tick(hass)
+    assert dr.async_get(hass).async_get(entity.device_id).sw_version == SW_VERSION
+    await _tick(hass)
+    assert speaker.commands.count("GetSoftwareVersion") == 1
+    assert entry.runtime_data.sw_version == SW_VERSION
 
 
 async def test_commands(hass: HomeAssistant, speaker) -> None:

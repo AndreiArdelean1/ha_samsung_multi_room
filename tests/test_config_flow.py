@@ -6,6 +6,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.service_info.dhcp import DhcpServiceInfo
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.samsung_multi_room.const import (
@@ -130,3 +131,27 @@ async def test_options_flow(hass: HomeAssistant, speaker) -> None:
     assert entry.options == {CONF_MAX_VOLUME: 25, CONF_POWER_OPTIONS: False, CONF_SOURCES: ["aux", "bt"]}
     await hass.async_block_till_done()
     assert hass.states.get("media_player.living_room").attributes["source_list"] == ["aux", "bt"]
+
+
+async def test_dhcp_updates_address_of_known_speaker(hass: HomeAssistant, speaker) -> None:
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=MAC, data={CONF_HOST: "192.0.2.99", CONF_PORT: PORT})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_DHCP},
+        # DHCP reports MAC addresses without separators.
+        data=DhcpServiceInfo(ip=HOST, hostname="soundbar", macaddress=MAC.replace(":", "")),
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert entry.data[CONF_HOST] == HOST
+
+
+async def test_dhcp_ignores_unknown_device(hass: HomeAssistant, speaker) -> None:
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_DHCP},
+        data=DhcpServiceInfo(ip=HOST, hostname="soundbar", macaddress="112233445566"),
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "not_supported"
