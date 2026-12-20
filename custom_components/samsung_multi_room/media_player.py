@@ -1,350 +1,202 @@
-import urllib.parse
-import async_timeout
-import aiohttp
-import asyncio
-import re
-import logging
+"""The speaker as a media player."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
 import voluptuous as vol
-import homeassistant.util as util
-
-from datetime import timedelta
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
-
-_LOGGER = logging.getLogger(__name__)
-
-VERSION = '0.0.1'
-
-DOMAIN = "samsung_multi_room"
-
-MIN_TIME_BETWEEN_SCANS = timedelta(seconds=10)
-MIN_TIME_BETWEEN_FORCED_SCANS = timedelta(seconds=3)
-
-from homeassistant.helpers import config_validation as cv
-
 from homeassistant.components.media_player import (
-  MediaPlayerEntity,
-  MediaPlayerEntityFeature,
-  MediaType,
-  PLATFORM_SCHEMA
+    PLATFORM_SCHEMA as MEDIA_PLAYER_PLATFORM_SCHEMA,
+)
+from homeassistant.components.media_player import (
+    MediaPlayerDeviceClass,
+    MediaPlayerEntity,
+    MediaPlayerEntityFeature,
+    MediaPlayerState,
+    MediaType,
+)
+from homeassistant.config_entries import SOURCE_IMPORT
+from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
+from homeassistant.core import DOMAIN as HOMEASSISTANT_DOMAIN
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback, AddEntitiesCallback
+from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+
+from . import SamsungMultiRoomConfigEntry
+from .api import SamsungMultiRoomError
+from .const import (
+    CONF_MAX_VOLUME,
+    CONF_MODEL,
+    CONF_POWER_OPTIONS,
+    CONF_SOURCES,
+    DEFAULT_MAX_VOLUME,
+    DEFAULT_NAME,
+    DEFAULT_PORT,
+    DEFAULT_POWER_OPTIONS,
+    DEFAULT_SOURCES,
+    DOMAIN,
+    MAX_MAX_VOLUME,
+    MIN_MAX_VOLUME,
+)
+from .coordinator import SamsungMultiRoomCoordinator
+
+# The YAML configuration of version 1, still read once to import it.
+PLATFORM_SCHEMA = MEDIA_PLAYER_PLATFORM_SCHEMA.extend(
+    {
+        vol.Required(CONF_HOST): cv.string,
+        vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
+        vol.Optional(CONF_PORT, default=DEFAULT_PORT): cv.port,
+        vol.Optional(CONF_MAX_VOLUME, default=DEFAULT_MAX_VOLUME): vol.All(
+            vol.Coerce(int), vol.Range(min=MIN_MAX_VOLUME, max=MAX_MAX_VOLUME)
+        ),
+        vol.Optional(CONF_POWER_OPTIONS, default=DEFAULT_POWER_OPTIONS): cv.boolean,
+    }
 )
 
-from homeassistant.const import (
-  CONF_NAME,
-  CONF_HOST,
-  STATE_ON,
-  STATE_OFF
+BASE_FEATURES = (
+    MediaPlayerEntityFeature.VOLUME_SET
+    | MediaPlayerEntityFeature.VOLUME_STEP
+    | MediaPlayerEntityFeature.VOLUME_MUTE
+    | MediaPlayerEntityFeature.SELECT_SOURCE
 )
-
-MULTI_ROOM_SOURCE_TYPE = [
-  'hdmi1',
-  'hdmi2',
-  'wifi',
-  'bt',
-  'optical',
-  #wifi - submode: dlna, cp
-]
-
-DEFAULT_NAME = 'Samsung Soundbar'
-DEFAULT_PORT = '55001'
-DEFAULT_POWER_OPTIONS = True
-DEFAULT_MAX_VOLUME = '40'
-BOOL_OFF = 'off'
-BOOL_ON = 'on'
-TIMEOUT = 10
-SUPPORT_SAMSUNG_MULTI_ROOM = MediaPlayerEntityFeature.VOLUME_SET | MediaPlayerEntityFeature.VOLUME_MUTE | MediaPlayerEntityFeature.SELECT_SOURCE
-
-CONF_MAX_VOLUME = 'max_volume'
-CONF_PORT = 'port'
-CONF_POWER_OPTIONS = 'power_options'
-
-PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
-  vol.Required(CONF_HOST, default='127.0.0.1'): cv.string,
-  vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
-  vol.Optional(CONF_PORT, default=DEFAULT_PORT): cv.string,
-  vol.Optional(CONF_MAX_VOLUME, default=DEFAULT_MAX_VOLUME): cv.string,
-  vol.Optional(CONF_POWER_OPTIONS, default=DEFAULT_POWER_OPTIONS): cv.boolean
-})
-
-class MultiRoomApi():
-  def __init__(self, ip, port, session, hass):
-    self.session = session
-    self.hass = hass
-    self.ip = ip
-    self.port = port
-    self.endpoint = 'http://{0}:{1}'.format(ip, port)
-
-  async def _exec_cmd(self, mode ,cmd, key_to_extract, timeout=TIMEOUT):
-    import xmltodict
-    query = urllib.parse.urlencode({ "cmd": cmd }, quote_via=urllib.parse.quote)
-    url = '{0}/{1}?{2}'.format(self.endpoint, mode, query)
-
-    try:
-      with async_timeout.timeout(timeout):
-        _LOGGER.debug("Executing: {} with cmd: {}".format(url, cmd))
-        response = await self.session.get(url)
-        data = await response.text()
-        _LOGGER.debug(data)
-        if data and key_to_extract:
-          return re.findall(key_to_extract,data)
-        return None
-    except:
-      _LOGGER.debug("exception")
-      return None
-
-  async def _exec_get(self, mode, action, key_to_extract, timeout=TIMEOUT):
-    return await self._exec_cmd(mode, '<name>{0}</name>'.format(action), key_to_extract, timeout)
-
-  async def _exec_set(self, mode, action, property_name, value):
-    if type(value) is str:
-      value_type = 'str'
-    else:
-      value_type = 'dec'
-    cmd = '<name>{0}</name><p type="{3}" name="{1}" val="{2}"/>'.format(action, property_name, value, value_type)
-    return await self._exec_cmd(mode, cmd, property_name)
-
-  async def _exec_play(self, mode, action, property_name, value, p2, v2):
-    if type(value) is str:
-      value_type = 'str'
-    else:
-      value_type = 'dec'
-    cmd = '<name>{0}</name><p type="{3}" name="{1}" val="{2}"/><p type="{3}" name="{4}" val="{5}"/>'.format(action, property_name, value, value_type, p2, v2)
-    return await self._exec_cmd(mode, cmd, property_name)
-
-  async def get_state(self):
-    result = await self._exec_get('UIC','GetPowerStatus', '<powerStatus>(.*?)</powerStatus>')
-    if result:
-      return result[0]
-    return 0
-
-  async def set_state(self, key):
-    await self._exec_set('UIC','SetPowerStatus', 'powerStatus', int(key))
-
-  async def get_main_info(self):
-    return await self._exec_get('UIC','GetMainInfo')
-
-  async def get_volume(self):
-    return await self._exec_get('UIC','GetVolume', '<volume>(.*?)</volume')
-
-  async def set_volume(self, volume):
-    await self._exec_set('UIC','SetVolume', 'volume', int(volume))
-
-  async def get_speaker_name(self):
-    return await self._exec_get('UIC','GetSpkName', '<spkname>(.*?)</spkname>')
-
-  async def get_radio_info(self):
-    return await self._exec_get('CPM','GetRadioInfo', '<title>(.*?)</title>')
-
-  async def get_radio_image(self):
-    return await self._exec_get('CPM','GetRadioInfo', '<thumbnail>(.*?)</thumbnail>')
-
-  async def get_muted(self):
-    return await self._exec_get('UIC','GetMute', '<mute>(.*?)</mute>') == BOOL_ON
-
-  async def set_muted(self, mute):
-    if mute:
-      await self._exec_set('UIC','SetMute', 'mute', BOOL_ON)
-    else:
-      await self._exec_set('UIC','SetMute', 'mute', BOOL_OFF)
-
-  async def get_source(self):
-    "res[0] = source ; res[1] = mode"
-    res = []
-    # GetFunc will timeout and return no data when External Device is the source
-    result = await self._exec_get('UIC','GetFunc', '<response result="ok">(.*?)</response>', 2)
-    if result:
-      function = re.findall('<function>(.*?)</function>',result[0])[0]
-      res.append(function)
-      if function == 'bt':
-        res.append(False)
-      else:
-        mode = re.findall('<submode>(.*?)</submode>',result[0])
-        if mode and mode[0] == 'cp':
-          res.append('TuneIn')
-        else:
-          res.append(False)
-      return res
-    return None
-
-  async def set_source(self, source):
-    SEPARATOR = ' - '
-    if SEPARATOR in source:
-      r = source.split(SEPARATOR)
-      await self._exec_play('CPM','PlayById', 'cpname', r[1], 'mediaid', 's137149')
-    else:
-      await self._exec_set('UIC','SetFunc', 'function', source)
-
-class MultiRoomDevice(MediaPlayerEntity):
-  """Representation of a Samsung MultiRoom device."""
-  def __init__(self, name, max_volume, power_options ,api):
-    _LOGGER.info('Initializing MultiRoomDevice')
-    self._name = name
-    self.api = api
-    self._state = STATE_OFF
-    self._current_source = None
-    self._media_title = ''
-    self._image_url = ''
-    self._volume = 0
-    self._mode = ''
-    self._muted = False
-    self._max_volume = max_volume
-    self._power_options = power_options
-
-  @property
-  def supported_features(self):
-    """Flag media player features that are supported."""
-    if self._power_options:
-      return SUPPORT_SAMSUNG_MULTI_ROOM | MediaPlayerEntityFeature.TURN_OFF | MediaPlayerEntityFeature.TURN_ON
-    return SUPPORT_SAMSUNG_MULTI_ROOM
+POWER_FEATURES = MediaPlayerEntityFeature.TURN_ON | MediaPlayerEntityFeature.TURN_OFF
 
 
-  @property
-  def name(self):
-    """Return the name of the device."""
-    return self._name
-
-  @property
-  def media_title(self):
-    """Title of current playing media."""
-    return self._media_title
-
-  @property
-  def media_image_url(self):
-    """Url for image of current playing media."""
-    return self._image_url
-
-  @property
-  def state(self):
-    """Return the state of the device."""
-    return self._state
-
-  @property
-  def mode(self):
-    """Return the sub mode of the device."""
-    return self._mode
-
-  @property
-  def volume_level(self):
-    """Return the volume level."""
-    return self._volume
-
-  async def async_set_volume_level(self, volume):
-    """Sets the volume level."""
-    newVolume = volume * self._max_volume
-    await self.api.set_volume(newVolume)
-    self._volume = volume
-
-  @property
-  def is_volume_muted(self):
-    """Boolean if volume is currently muted."""
-    return self._muted
-
-  async def async_mute_volume(self, mute):
-    """Sets volume mute to true."""
-    await self.api.set_muted(mute)
-    self._muted = mute
+async def async_setup_platform(
+    hass: HomeAssistant,
+    config: ConfigType,
+    async_add_entities: AddEntitiesCallback,
+    discovery_info: DiscoveryInfoType | None = None,
+) -> None:
+    """Import a speaker set up in configuration.yaml into a config entry."""
+    import_data = {key: config[key] for key in (CONF_HOST, CONF_NAME, CONF_PORT, CONF_MAX_VOLUME, CONF_POWER_OPTIONS)}
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_IMPORT}, data=import_data)
+    if result["type"] is FlowResultType.ABORT and result["reason"] != "already_configured":
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"deprecated_yaml_import_issue_{result['reason']}",
+            is_fixable=False,
+            issue_domain=DOMAIN,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=f"deprecated_yaml_import_issue_{result['reason']}",
+            translation_placeholders={"host": config[CONF_HOST]},
+        )
+        return
+    ir.async_create_issue(
+        hass,
+        HOMEASSISTANT_DOMAIN,
+        f"deprecated_yaml_{DOMAIN}",
+        is_fixable=False,
+        issue_domain=DOMAIN,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="deprecated_yaml",
+        translation_placeholders={"domain": DOMAIN, "integration_title": "Samsung Multi Room"},
+    )
 
 
-  @property
-  def source(self):
-    """Return the current source."""
-    return self._current_source
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: SamsungMultiRoomConfigEntry,
+    async_add_entities: AddConfigEntryEntitiesCallback,
+) -> None:
+    """Add the speaker's media player."""
+    async_add_entities([SamsungMultiRoomMediaPlayer(entry.runtime_data)])
 
-  @property
-  def source_list(self):
-    """List of available input sources."""
-    return sorted(MULTI_ROOM_SOURCE_TYPE)
 
-  async def async_select_source(self, source):
-    """Select input source."""
-    if source not in MULTI_ROOM_SOURCE_TYPE:
-      _LOGGER.error("Unsupported source")
-      return
+class SamsungMultiRoomMediaPlayer(CoordinatorEntity[SamsungMultiRoomCoordinator], MediaPlayerEntity):
+    """A Samsung multiroom speaker or soundbar."""
 
-    await self.api.set_source(source)
-    self._current_source = source
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_device_class = MediaPlayerDeviceClass.SPEAKER
 
-  async def async_turn_off(self):
-      """Turn the media player off."""
+    def __init__(self, coordinator: SamsungMultiRoomCoordinator) -> None:
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        self._max_volume: int = entry.options.get(CONF_MAX_VOLUME, DEFAULT_MAX_VOLUME)
+        self._attr_volume_step = 1 / self._max_volume
+        self._attr_source_list = sorted(entry.options.get(CONF_SOURCES, DEFAULT_SOURCES))
+        self._attr_supported_features = BASE_FEATURES | (POWER_FEATURES if coordinator.power_options else 0)
 
-      await self.api.set_state(0)
+        unique_id = entry.unique_id or entry.entry_id
+        self._attr_unique_id = unique_id
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, unique_id)},
+            connections={(CONNECTION_NETWORK_MAC, unique_id)} if ":" in unique_id else set(),
+            manufacturer="Samsung",
+            model=entry.data.get(CONF_MODEL),
+            name=entry.title,
+        )
 
-  async def async_turn_on(self):
-      """Turn the media player on."""
-      await self.api.set_state(1)
+    @property
+    def state(self) -> MediaPlayerState:
+        return MediaPlayerState.ON if self.coordinator.data.is_on else MediaPlayerState.OFF
 
-  @util.Throttle(MIN_TIME_BETWEEN_SCANS, MIN_TIME_BETWEEN_FORCED_SCANS)
-  async def async_update(self):
-    """Update the media player State."""
-    _LOGGER.info('Refreshing state...')
-    "Update with power options"
-    if self._power_options:
-      "Get Power State"
-      state = await self.api.get_state()
-      _LOGGER.debug(state)
-      if state and int(state) == 1:
-        "If Power is ON, update other values"
-        self._state = STATE_ON
-        "Get Current Source"
-        source = await self.api.get_source()
-        "Source 0 is type on input"
-        if source:
-          if source[0]:
-            self._current_source = source[0]
-          "Source 1 is input mode"
-          if source[1]:
-            self._mode = source[1]
-          else:
-            self._mode = ''
+    @property
+    def volume_level(self) -> float | None:
+        volume = self.coordinator.data.volume
+        if volume is None:
+            return None
+        return min(volume / self._max_volume, 1.0)
 
-        "Get Volume"
-        volume = await self.api.get_volume()
-        if volume[0]:
-          self._volume = int(volume[0]) / self._max_volume
-        "Get Mute State"
-        muted = await self.api.get_muted()
-        if muted:
-          self._muted = muted
-        if self._mode == 'TuneIn':
-          title = await self.api.get_radio_info()
-          if title:
-            self._media_title = str(title[0])
-          image = await self.api.get_radio_image()
-          if image:
-            self._image_url = str(image[0])
-        else:
-          self._media_title = ''
-          self._image_url = None
-      else:
-        self._state = STATE_OFF
-        self._media_title = ''
-        self._image_url = None
-    else:
-      "Update without power options"
-      self._media_title = ''
-      self._image_url = None
-      "Get Current Source"
-      source = await self.api.get_source()
-      if source:
-        self._current_source = source[0]
-        self._state = STATE_ON
-      else:
-        self._state = STATE_OFF
-      "Get Volume"
-      volume = await self.api.get_volume()
-      if volume:
-        self._volume = int(volume[0]) / self._max_volume
-      "Get Mute State"
-      muted = await self.api.get_muted()
-      if muted:
-        self._muted = muted
+    @property
+    def is_volume_muted(self) -> bool | None:
+        return self.coordinator.data.muted
 
-async def async_setup_platform(hass, config, async_add_devices, discovery_info=None):
-  """Set up the Samsung MultiRoom platform."""
-  ip = config.get(CONF_HOST)
-  port = config.get(CONF_PORT)
-  name = config.get(CONF_NAME)
-  max_volume = int(config.get(CONF_MAX_VOLUME))
-  power_options = config.get(CONF_POWER_OPTIONS)
-  session = async_get_clientsession(hass)
-  api = MultiRoomApi(ip, port, session, hass)
-  async_add_devices([MultiRoomDevice(name, max_volume, power_options, api)], True)
+    @property
+    def source(self) -> str | None:
+        return self.coordinator.data.source if self.coordinator.data.is_on else None
+
+    @property
+    def media_content_type(self) -> MediaType | None:
+        return MediaType.MUSIC if self.coordinator.data.media_title else None
+
+    @property
+    def media_title(self) -> str | None:
+        return self.coordinator.data.media_title
+
+    @property
+    def media_image_url(self) -> str | None:
+        return self.coordinator.data.media_image_url
+
+    async def _async_send(self, command, *args: Any, **changes: Any) -> None:
+        """Send a command, then show its effect until the next update confirms it."""
+        try:
+            await command(*args)
+        except SamsungMultiRoomError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="command_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
+        self.coordinator.async_set_updated_data(replace(self.coordinator.data, **changes))
+
+    async def async_turn_on(self) -> None:
+        await self._async_send(self.coordinator.api.async_set_power, True, is_on=True)
+
+    async def async_turn_off(self) -> None:
+        await self._async_send(self.coordinator.api.async_set_power, False, is_on=False)
+
+    async def async_set_volume_level(self, volume: float) -> None:
+        level = round(volume * self._max_volume)
+        await self._async_send(self.coordinator.api.async_set_volume, level, volume=level)
+
+    async def async_mute_volume(self, mute: bool) -> None:
+        await self._async_send(self.coordinator.api.async_set_muted, mute, muted=mute)
+
+    async def async_select_source(self, source: str) -> None:
+        if source not in (self.source_list or []):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="unknown_source",
+                translation_placeholders={"source": source, "sources": ", ".join(self.source_list or [])},
+            )
+        await self._async_send(self.coordinator.api.async_set_source, source, source=source, submode=None)

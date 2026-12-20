@@ -1,0 +1,181 @@
+"""Config flow for Samsung Multi Room: one entry per speaker."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlow
+from homeassistant.const import CONF_HOST, CONF_NAME, CONF_PORT
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.device_registry import format_mac
+from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    SelectSelector,
+    SelectSelectorConfig,
+)
+
+from .api import SamsungMultiRoomApi, SamsungMultiRoomError, SpeakerInfo
+from .const import (
+    _LOGGER,
+    ALL_SOURCES,
+    CONF_MAX_VOLUME,
+    CONF_MODEL,
+    CONF_POWER_OPTIONS,
+    CONF_SOURCES,
+    DEFAULT_MAX_VOLUME,
+    DEFAULT_NAME,
+    DEFAULT_PORT,
+    DEFAULT_POWER_OPTIONS,
+    DEFAULT_SOURCES,
+    DOMAIN,
+    MAX_MAX_VOLUME,
+    MIN_MAX_VOLUME,
+)
+
+CONNECTION_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_HOST): str,
+        vol.Required(CONF_PORT, default=DEFAULT_PORT): cv.port,
+    }
+)
+
+DEFAULT_OPTIONS = {
+    CONF_MAX_VOLUME: DEFAULT_MAX_VOLUME,
+    CONF_POWER_OPTIONS: DEFAULT_POWER_OPTIONS,
+    CONF_SOURCES: DEFAULT_SOURCES,
+}
+
+
+async def _async_get_info(hass: HomeAssistant, host: str, port: int) -> SpeakerInfo:
+    return await SamsungMultiRoomApi(async_get_clientsession(hass), host, port).async_get_info()
+
+
+def _unique_id(info: SpeakerInfo, host: str) -> str:
+    """The speaker's MAC address, or its host for a speaker that doesn't report one."""
+    return format_mac(info.mac) if info.mac else host
+
+
+def _is_mac(unique_id: str | None) -> bool:
+    return unique_id is not None and ":" in unique_id
+
+
+class SamsungMultiRoomConfigFlow(ConfigFlow, domain=DOMAIN):
+    """Handle a config flow for a speaker."""
+
+    VERSION = 1
+
+    async def _async_connect(self, user_input: dict[str, Any]) -> tuple[dict[str, str], SpeakerInfo | None]:
+        try:
+            info = await _async_get_info(self.hass, user_input[CONF_HOST], user_input[CONF_PORT])
+        except SamsungMultiRoomError as err:
+            _LOGGER.debug("Can't reach the speaker: %s", err)
+            return {"base": "cannot_connect"}, None
+        except Exception:
+            _LOGGER.exception("Unexpected error while connecting to the speaker")
+            return {"base": "unknown"}, None
+        return {}, info
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            user_input = {**user_input, CONF_HOST: user_input[CONF_HOST].strip()}
+            self._async_abort_entries_match({CONF_HOST: user_input[CONF_HOST]})
+            errors, info = await self._async_connect(user_input)
+            if info is not None:
+                await self.async_set_unique_id(_unique_id(info, user_input[CONF_HOST]))
+                self._abort_if_unique_id_configured(updates=user_input)
+                return self.async_create_entry(
+                    title=info.name or DEFAULT_NAME,
+                    data={**user_input, CONF_MODEL: info.model},
+                    options=DEFAULT_OPTIONS,
+                )
+
+        return self.async_show_form(
+            step_id="user",
+            data_schema=self.add_suggested_values_to_schema(CONNECTION_SCHEMA, user_input),
+            errors=errors,
+        )
+
+    async def async_step_import(self, import_data: dict[str, Any]) -> ConfigFlowResult:
+        """Import a speaker from configuration.yaml."""
+        connection = {CONF_HOST: import_data[CONF_HOST], CONF_PORT: import_data.get(CONF_PORT, DEFAULT_PORT)}
+        self._async_abort_entries_match({CONF_HOST: connection[CONF_HOST]})
+        errors, info = await self._async_connect(connection)
+        if info is None:
+            return self.async_abort(reason=errors["base"])
+        await self.async_set_unique_id(_unique_id(info, connection[CONF_HOST]))
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(
+            # The YAML name keeps the entity id the YAML platform gave the speaker.
+            title=import_data.get(CONF_NAME) or info.name or DEFAULT_NAME,
+            data={**connection, CONF_MODEL: info.model},
+            options={
+                CONF_MAX_VOLUME: import_data.get(CONF_MAX_VOLUME, DEFAULT_MAX_VOLUME),
+                CONF_POWER_OPTIONS: import_data.get(CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS),
+                CONF_SOURCES: DEFAULT_SOURCES,
+            },
+        )
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Change the speaker's address."""
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            user_input = {**user_input, CONF_HOST: user_input[CONF_HOST].strip()}
+            errors, info = await self._async_connect(user_input)
+            if info is not None:
+                unique_id = _unique_id(info, user_input[CONF_HOST])
+                if _is_mac(entry.unique_id):
+                    await self.async_set_unique_id(unique_id)
+                    self._abort_if_unique_id_mismatch(reason="wrong_device")
+                return self.async_update_reload_and_abort(
+                    entry, unique_id=unique_id, data_updates={**user_input, CONF_MODEL: info.model}
+                )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(CONNECTION_SCHEMA, user_input or entry.data),
+            errors=errors,
+        )
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        return SamsungMultiRoomOptionsFlow()
+
+
+class SamsungMultiRoomOptionsFlow(OptionsFlow):
+    """Options: volume scale, power commands and sources."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            user_input = {**user_input, CONF_MAX_VOLUME: int(user_input[CONF_MAX_VOLUME])}
+            if not user_input[CONF_SOURCES]:
+                errors[CONF_SOURCES] = "no_sources"
+            else:
+                return self.async_create_entry(data=user_input)
+
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_MAX_VOLUME): NumberSelector(
+                    NumberSelectorConfig(min=MIN_MAX_VOLUME, max=MAX_MAX_VOLUME, step=1, mode=NumberSelectorMode.BOX)
+                ),
+                vol.Required(CONF_POWER_OPTIONS): bool,
+                vol.Required(CONF_SOURCES): SelectSelector(
+                    SelectSelectorConfig(options=ALL_SOURCES, multiple=True, translation_key=CONF_SOURCES)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                schema, user_input or {**DEFAULT_OPTIONS, **self.config_entry.options}
+            ),
+            errors=errors,
+        )
