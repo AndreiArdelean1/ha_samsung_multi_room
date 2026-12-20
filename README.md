@@ -116,12 +116,13 @@ and attaches `samsung_multi_room.zip` to the release.
 
 ## Credits
 
-This project began as a fork of [ha_samsung_multi_room](https://github.com/dariornelas/ha_samsung_multi_room) by
-@dariornelas, which was based on the work of Arkadiusz Buras. The speaker's API is described in
+This project began as a fork of [ha_samsung_multi_room](https://github.com/dariornelas/ha_samsung_multi_room).
+Arkadiusz Buras wrote the original integration in 2017, Dario Ornelas (@dariornelas) carried it on, and @square-spade
+contributed to it. Thanks to all of them. The speaker's API is described in
 [WAM_API_DOC](https://github.com/bacl/WAM_API_DOC/blob/master/API_Methods.md).
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). The original copyright notice is kept, and every release zip includes it, as the license requires.
 
 This integration isn't made, endorsed or supported by Samsung. Use it at your own risk.
