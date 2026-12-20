@@ -17,5 +17,8 @@ jobs:
         uses: hacs/action@d556e736723344f83838d08488c983a15381059a # 22.5.0
         with:
           category: integration
+          # Brand assets are only needed to be listed in the default
+          # repositories; installing as a custom repository works without.
+          ignore: brands
           # Commenting on the PR needs write access; the check result is enough.
           comment: "false"
