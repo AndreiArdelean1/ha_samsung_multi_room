@@ -92,8 +92,12 @@ restart Home Assistant, or add the speaker from the UI.
 - **The source stays the same while the TV is the source.** Many soundbars don't answer the source query while an
   external device, such as the TV over HDMI-CEC, is playing. The integration then keeps showing the last source it
   read.
-- **The speaker shows as unavailable.** With **Power on and off** turned on, the speaker should answer even in
-  standby. If yours doesn't, turn the option off.
+- **Turning on takes a few seconds.** A speaker in standby often ignores the first requests while its network wakes
+  up. The integration sends the command again and waits up to 15 seconds for the speaker to report that it's on.
+  If it still doesn't, the action fails with an error. A speaker that has dropped off the network entirely can't be
+  woken this way: if it has a network standby setting, turn that on.
+- **The speaker shows as off although it's on.** A speaker that doesn't answer counts as off, because many stop
+  answering in standby. Check that its address hasn't changed, and use **Reconfigure** if it has.
 - **Reporting a problem:** open an [issue](https://github.com/AndreiArdelean1/ha_samsung_multi_room/issues). Include
   your speaker's model and the log with debug logging turned on for the integration.
 

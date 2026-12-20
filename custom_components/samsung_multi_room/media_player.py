@@ -180,10 +180,20 @@ class SamsungMultiRoomMediaPlayer(CoordinatorEntity[SamsungMultiRoomCoordinator]
         self.coordinator.async_set_updated_data(replace(self.coordinator.data, **changes))
 
     async def async_turn_on(self) -> None:
-        await self._async_send(self.coordinator.api.async_set_power, True, is_on=True)
+        await self._async_set_power(True)
 
     async def async_turn_off(self) -> None:
-        await self._async_send(self.coordinator.api.async_set_power, False, is_on=False)
+        await self._async_set_power(False)
+
+    async def _async_set_power(self, on: bool) -> None:
+        try:
+            await self.coordinator.async_set_power(on)
+        except SamsungMultiRoomError as err:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="turn_on_failed" if on else "turn_off_failed",
+                translation_placeholders={"error": str(err)},
+            ) from err
 
     async def async_set_volume_level(self, volume: float) -> None:
         level = round(volume * self._max_volume)

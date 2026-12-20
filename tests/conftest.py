@@ -50,6 +50,10 @@ class FakeSpeaker:
     reachable: bool = True
     # Commands that get no answer, such as GetFunc while an external device is the source.
     silent: set[str] = field(default_factory=set)
+    # How many more times each command gets no answer, as while the speaker wakes from standby.
+    ignore: dict[str, int] = field(default_factory=dict)
+    # How many more answers belong to another command.
+    misdirected: int = 0
     commands: list[str] = field(default_factory=list)
 
     def handle(self, command: str) -> str:
@@ -110,6 +114,13 @@ def speaker(aioclient_mock) -> FakeSpeaker:
         name = re.search(r"<name>(.*?)</name>", command).group(1)
         if name in fake.silent:
             raise TimeoutError
+        if fake.ignore.get(name):
+            fake.ignore[name] -= 1
+            fake.commands.append(f"ignored {name}")
+            raise TimeoutError
+        if fake.misdirected:
+            fake.misdirected -= 1
+            return AiohttpClientMockResponse(method, url, text=fake.handle("<name>GetVolume</name>"))
         return AiohttpClientMockResponse(method, url, text=fake.handle(command))
 
     aioclient_mock.get(re.compile(rf"^http://{re.escape(HOST)}:{PORT}/"), side_effect=respond)

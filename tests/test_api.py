@@ -67,3 +67,12 @@ async def test_unreachable_speaker_raises(api: SamsungMultiRoomApi, speaker) -> 
         await api.async_get_info()
     with pytest.raises(SamsungMultiRoomError):
         await api.async_get_volume()
+
+
+async def test_answer_to_another_command_is_asked_again(api: SamsungMultiRoomApi, speaker) -> None:
+    speaker.misdirected = 2
+    assert await api.async_get_power() is True
+
+    speaker.misdirected = 3
+    with pytest.raises(SamsungMultiRoomError):
+        await api.async_get_power()

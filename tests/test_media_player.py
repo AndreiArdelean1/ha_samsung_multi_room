@@ -19,7 +19,6 @@ from homeassistant.const import (
     ATTR_SUPPORTED_FEATURES,
     STATE_OFF,
     STATE_ON,
-    STATE_UNAVAILABLE,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
@@ -30,6 +29,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
+from custom_components.samsung_multi_room import coordinator
 from custom_components.samsung_multi_room.const import DOMAIN
 
 from .conftest import HOST, MAC, MODEL, make_entry
@@ -123,9 +123,11 @@ async def test_power_off_and_unreachable(hass: HomeAssistant, speaker) -> None:
     await _tick(hass)
     assert hass.states.get(ENTITY_ID).state == STATE_OFF
 
+    # A speaker in standby often stops answering: it counts as off, so it can still be turned on.
+    speaker.power = True
     speaker.reachable = False
     await _tick(hass)
-    assert hass.states.get(ENTITY_ID).state == STATE_UNAVAILABLE
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
 
     speaker.reachable = True
     speaker.power = True
@@ -166,10 +168,64 @@ async def test_without_power_options(hass: HomeAssistant, speaker) -> None:
     assert hass.states.get(ENTITY_ID).state == STATE_OFF
 
 
-async def test_setup_retries_when_unreachable(hass: HomeAssistant, speaker) -> None:
+async def test_setup_while_unreachable(hass: HomeAssistant, speaker) -> None:
     speaker.reachable = False
     entry = await _setup(hass)
-    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+
+@pytest.fixture
+def fast_power(monkeypatch):
+    monkeypatch.setattr(coordinator, "POWER_POLL_INTERVAL", 0)
+    monkeypatch.setattr(coordinator, "POWER_RESEND_INTERVAL", 0)
+
+
+async def test_turn_on_retries_until_speaker_wakes(hass: HomeAssistant, speaker, fast_power) -> None:
+    speaker.power = False
+    await _setup(hass)
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    # Waking from standby, the speaker lets the first requests go unanswered.
+    speaker.ignore = {"SetPowerStatus": 2, "GetPowerStatus": 1}
+    speaker.commands.clear()
+    await _call(hass, "turn_on")
+    assert speaker.power is True
+    assert speaker.commands.count("ignored SetPowerStatus") == 2
+    state = hass.states.get(ENTITY_ID)
+    assert state.state == STATE_ON
+    assert state.attributes[ATTR_INPUT_SOURCE] == "hdmi1"
+
+
+async def test_turn_on_waits_for_speaker_to_report_on(hass: HomeAssistant, speaker, fast_power) -> None:
+    speaker.power = False
+    await _setup(hass)
+    # The command is answered, but the speaker reports off twice more while it starts.
+    original = speaker.handle
+    reports = iter([False, False])
+
+    def starting(command: str) -> str:
+        if "GetPowerStatus" in command:
+            powered = speaker.power
+            speaker.power = next(reports, powered)
+            answer = original(command)
+            speaker.power = powered
+            return answer
+        return original(command)
+
+    speaker.handle = starting
+    await _call(hass, "turn_on")
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+
+async def test_turn_on_fails_when_speaker_stays_off(hass: HomeAssistant, speaker, fast_power, monkeypatch) -> None:
+    monkeypatch.setattr(coordinator, "POWER_TIMEOUT", 0.05)
+    speaker.power = False
+    await _setup(hass)
+    speaker.reachable = False
+    with pytest.raises(HomeAssistantError, match="didn't turn on"):
+        await _call(hass, "turn_on")
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
 
 
 async def test_unload(hass: HomeAssistant, speaker) -> None:

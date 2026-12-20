@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .api import SamsungMultiRoomApi, SamsungMultiRoomError
 from .const import _LOGGER, CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS, SCAN_INTERVAL
@@ -31,6 +32,15 @@ class SpeakerState:
 
 OFF = SpeakerState(is_on=False)
 
+# Switching power: how long to wait for the speaker to report the new state,
+# how often to ask, how often to send the command again, and how long each
+# request may take. A speaker in standby often lets the first requests go
+# unanswered while its network wakes up.
+POWER_TIMEOUT = 15.0
+POWER_POLL_INTERVAL = 1.0
+POWER_RESEND_INTERVAL = 4.0
+POWER_REQUEST_TIMEOUT = 3.0
+
 
 async def _or_none[T](request: Awaitable[T]) -> T | None:
     try:
@@ -49,16 +59,56 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
         super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title, update_interval=SCAN_INTERVAL)
         self.api = api
         self.power_options: bool = entry.options.get(CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS)
+        # Keeps updates from reading the speaker while its power is switched.
+        self._lock = asyncio.Lock()
+
+    async def async_set_power(self, on: bool) -> None:
+        """Switch the speaker on or off, and wait until it reports the new state.
+
+        Raises SamsungMultiRoomError if it doesn't within POWER_TIMEOUT.
+        """
+        async with self._lock:
+            await self._async_switch_power(on)
+        await self.async_refresh()
+
+    async def _async_switch_power(self, on: bool) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + POWER_TIMEOUT
+        next_send = loop.time()
+        while True:
+            if loop.time() >= next_send:
+                # SetPowerStatus sets a state rather than toggling it, so sending it again is safe.
+                try:
+                    await self.api.async_set_power(on, POWER_REQUEST_TIMEOUT)
+                except SamsungMultiRoomError as err:
+                    _LOGGER.debug("%s", err)
+                next_send = loop.time() + POWER_RESEND_INTERVAL
+            try:
+                if await self.api.async_get_power(POWER_REQUEST_TIMEOUT) == on:
+                    return
+            except SamsungMultiRoomError as err:
+                _LOGGER.debug("%s", err)
+            if loop.time() >= deadline:
+                raise SamsungMultiRoomError(
+                    f"{self.api.host} didn't turn {'on' if on else 'off'} within {POWER_TIMEOUT:.0f} s"
+                )
+            await asyncio.sleep(POWER_POLL_INTERVAL)
 
     async def _async_update_data(self) -> SpeakerState:
+        async with self._lock:
+            return await self._async_read_state()
+
+    async def _async_read_state(self) -> SpeakerState:
         previous = self.data
         if self.power_options:
-            # A speaker with power commands answers in standby too, so no
-            # answer means it's unavailable.
+            # A speaker in standby often stops answering, so no answer counts
+            # as off: the entity stays usable, and turning it on wakes it. The
+            # short timeout keeps a turn on from waiting long for this update.
             try:
-                is_on = await self.api.async_get_power()
+                is_on = await self.api.async_get_power(POWER_REQUEST_TIMEOUT)
             except SamsungMultiRoomError as err:
-                raise UpdateFailed(str(err)) from err
+                _LOGGER.debug("Counting %s as off: %s", self.api.host, err)
+                return OFF
             if not is_on:
                 return OFF
             source = await _or_none(self.api.async_get_source())

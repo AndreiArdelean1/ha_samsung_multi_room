@@ -16,10 +16,26 @@ from dataclasses import dataclass
 
 import aiohttp
 
+from .const import _LOGGER
+
 DEFAULT_TIMEOUT = 10
 # GetFunc gets no answer while an external device (such as the TV over
 # HDMI-CEC) is the source, so it must not hold up every update for long.
 SOURCE_TIMEOUT = 2
+
+# How many times a read is asked again when the answer is for another command.
+ATTEMPTS = 3
+
+# The speaker sometimes hands a request the answer meant for another one (from
+# another client, or a request that timed out). Each answer names its command
+# in <method>, so reads with a known answer are checked against it.
+METHODS = {
+    "GetFunc": "CurrentFunc",
+    "GetMute": "MuteStatus",
+    "GetPowerStatus": "PowerStatus",
+    "GetSpkName": "SpkName",
+    "GetVolume": "VolumeLevel",
+}
 
 _RESPONSE_OK = re.compile(r'<response result="ok">(.*?)</response>', re.DOTALL)
 _CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
@@ -78,22 +94,32 @@ class SamsungMultiRoomApi:
 
     async def _get(self, service: str, name: str, timeout: float = DEFAULT_TIMEOUT) -> str:
         """Run a Get command and return the content of its ``<response result="ok">`` element."""
-        text = await self._request(service, f"<name>{name}</name>", timeout)
+        expected = METHODS.get(name)
+        for _ in range(ATTEMPTS):
+            text = await self._request(service, f"<name>{name}</name>", timeout)
+            method = find_value(text, "method")
+            if expected is None or method is None or method == expected:
+                break
+            _LOGGER.debug("Asking %s for %s again: got the answer to %s", self.host, name, method)
+        else:
+            raise SamsungMultiRoomError(f"{self.host} kept answering {name} with the answer to another command")
         match = _RESPONSE_OK.search(text)
         if match is None:
             raise SamsungMultiRoomError(f"{self.host} gave no usable answer to {name}")
         return match.group(1)
 
-    async def _get_value(self, service: str, name: str, tag: str) -> str:
-        value = find_value(await self._get(service, name), tag)
+    async def _get_value(self, service: str, name: str, tag: str, timeout: float = DEFAULT_TIMEOUT) -> str:
+        value = find_value(await self._get(service, name, timeout), tag)
         if value is None:
             raise SamsungMultiRoomError(f"{self.host} left <{tag}> out of its answer to {name}")
         return value
 
-    async def _set(self, service: str, name: str, prop: str, value: str | int) -> None:
+    async def _set(
+        self, service: str, name: str, prop: str, value: str | int, timeout: float = DEFAULT_TIMEOUT
+    ) -> None:
         value_type = "str" if isinstance(value, str) else "dec"
         val = html.escape(str(value), quote=True)
-        await self._request(service, f'<name>{name}</name><p type="{value_type}" name="{prop}" val="{val}"/>')
+        await self._request(service, f'<name>{name}</name><p type="{value_type}" name="{prop}" val="{val}"/>', timeout)
 
     async def async_get_info(self) -> SpeakerInfo:
         """Return the speaker's name, MAC address and model. Raises if the speaker can't be reached."""
@@ -112,11 +138,11 @@ class SamsungMultiRoomApi:
             model=find_value(main_info, "spkmodelname") or None,
         )
 
-    async def async_get_power(self) -> bool:
-        return await self._get_value("UIC", "GetPowerStatus", "powerStatus") == "1"
+    async def async_get_power(self, timeout: float = DEFAULT_TIMEOUT) -> bool:
+        return await self._get_value("UIC", "GetPowerStatus", "powerStatus", timeout) == "1"
 
-    async def async_set_power(self, on: bool) -> None:
-        await self._set("UIC", "SetPowerStatus", "powerStatus", 1 if on else 0)
+    async def async_set_power(self, on: bool, timeout: float = DEFAULT_TIMEOUT) -> None:
+        await self._set("UIC", "SetPowerStatus", "powerStatus", 1 if on else 0, timeout)
 
     async def async_get_volume(self) -> int:
         value = await self._get_value("UIC", "GetVolume", "volume")

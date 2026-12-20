@@ -76,6 +76,12 @@
         "command_failed": {
             "message": "The speaker didn't carry out the command: {error}"
         },
+        "turn_on_failed": {
+            "message": "Turning the speaker on failed ({error}). A speaker in deep standby can't be woken over the network."
+        },
+        "turn_off_failed": {
+            "message": "Turning the speaker off failed ({error})."
+        },
         "unknown_source": {
             "message": "{source} isn't one of this speaker's sources: {sources}. Add it in the integration's options."
         }
