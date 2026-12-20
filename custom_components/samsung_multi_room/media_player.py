@@ -23,34 +23,24 @@ from homeassistant.helpers import config_validation as cv
 
 from homeassistant.components.media_player import (
   MediaPlayerEntity,
+  MediaPlayerEntityFeature,
+  MediaType,
   PLATFORM_SCHEMA
-)
-
-from homeassistant.components.media_player.const import (
-  MEDIA_TYPE_CHANNEL,
-  SUPPORT_TURN_ON,
-  SUPPORT_TURN_OFF,
-  SUPPORT_VOLUME_MUTE,
-  SUPPORT_SELECT_SOURCE,
-  SUPPORT_VOLUME_SET,
 )
 
 from homeassistant.const import (
   CONF_NAME,
   CONF_HOST,
-  STATE_IDLE,
-  STATE_PLAYING,
+  STATE_ON,
   STATE_OFF
 )
 
 MULTI_ROOM_SOURCE_TYPE = [
-  'optical',
-  'soundshare',
-  'hdmi',
+  'hdmi1',
+  'hdmi2',
   'wifi',
-  'aux',
   'bt',
-  'wifi - TuneIn'
+  'optical',
   #wifi - submode: dlna, cp
 ]
 
@@ -61,7 +51,7 @@ DEFAULT_MAX_VOLUME = '40'
 BOOL_OFF = 'off'
 BOOL_ON = 'on'
 TIMEOUT = 10
-SUPPORT_SAMSUNG_MULTI_ROOM = SUPPORT_VOLUME_SET | SUPPORT_VOLUME_MUTE | SUPPORT_SELECT_SOURCE
+SUPPORT_SAMSUNG_MULTI_ROOM = MediaPlayerEntityFeature.VOLUME_SET | MediaPlayerEntityFeature.VOLUME_MUTE | MediaPlayerEntityFeature.SELECT_SOURCE
 
 CONF_MAX_VOLUME = 'max_volume'
 CONF_PORT = 'port'
@@ -83,13 +73,13 @@ class MultiRoomApi():
     self.port = port
     self.endpoint = 'http://{0}:{1}'.format(ip, port)
 
-  async def _exec_cmd(self, mode ,cmd, key_to_extract):
+  async def _exec_cmd(self, mode ,cmd, key_to_extract, timeout=TIMEOUT):
     import xmltodict
     query = urllib.parse.urlencode({ "cmd": cmd }, quote_via=urllib.parse.quote)
     url = '{0}/{1}?{2}'.format(self.endpoint, mode, query)
 
     try:
-      with async_timeout.timeout(TIMEOUT, loop=self.hass.loop):
+      with async_timeout.timeout(timeout):
         _LOGGER.debug("Executing: {} with cmd: {}".format(url, cmd))
         response = await self.session.get(url)
         data = await response.text()
@@ -101,8 +91,8 @@ class MultiRoomApi():
       _LOGGER.debug("exception")
       return None
 
-  async def _exec_get(self, mode, action, key_to_extract):
-    return await self._exec_cmd(mode, '<name>{0}</name>'.format(action), key_to_extract)
+  async def _exec_get(self, mode, action, key_to_extract, timeout=TIMEOUT):
+    return await self._exec_cmd(mode, '<name>{0}</name>'.format(action), key_to_extract, timeout)
 
   async def _exec_set(self, mode, action, property_name, value):
     if type(value) is str:
@@ -159,7 +149,8 @@ class MultiRoomApi():
   async def get_source(self):
     "res[0] = source ; res[1] = mode"
     res = []
-    result = await self._exec_get('UIC','GetFunc', '<response result="ok">(.*?)</response>')
+    # GetFunc will timeout and return no data when External Device is the source
+    result = await self._exec_get('UIC','GetFunc', '<response result="ok">(.*?)</response>', 2)
     if result:
       function = re.findall('<function>(.*?)</function>',result[0])[0]
       res.append(function)
@@ -202,7 +193,7 @@ class MultiRoomDevice(MediaPlayerEntity):
   def supported_features(self):
     """Flag media player features that are supported."""
     if self._power_options:
-      return SUPPORT_SAMSUNG_MULTI_ROOM | SUPPORT_TURN_OFF | SUPPORT_TURN_ON
+      return SUPPORT_SAMSUNG_MULTI_ROOM | MediaPlayerEntityFeature.TURN_OFF | MediaPlayerEntityFeature.TURN_ON
     return SUPPORT_SAMSUNG_MULTI_ROOM
 
 
@@ -272,11 +263,12 @@ class MultiRoomDevice(MediaPlayerEntity):
     await self.api.set_source(source)
     self._current_source = source
 
-  async def turn_off(self):
+  async def async_turn_off(self):
       """Turn the media player off."""
+
       await self.api.set_state(0)
 
-  async def turn_on(self):
+  async def async_turn_on(self):
       """Turn the media player on."""
       await self.api.set_state(1)
 
@@ -291,17 +283,19 @@ class MultiRoomDevice(MediaPlayerEntity):
       _LOGGER.debug(state)
       if state and int(state) == 1:
         "If Power is ON, update other values"
-        self._state = STATE_PLAYING
+        self._state = STATE_ON
         "Get Current Source"
         source = await self.api.get_source()
         "Source 0 is type on input"
-        if source[0]:
-          self._current_source = source[0]
-        "Source 1 is input mode"
-        if source[1]:
-          self._mode = source[1]
-        else:
-          self._mode = ''
+        if source:
+          if source[0]:
+            self._current_source = source[0]
+          "Source 1 is input mode"
+          if source[1]:
+            self._mode = source[1]
+          else:
+            self._mode = ''
+
         "Get Volume"
         volume = await self.api.get_volume()
         if volume[0]:
@@ -332,7 +326,7 @@ class MultiRoomDevice(MediaPlayerEntity):
       source = await self.api.get_source()
       if source:
         self._current_source = source[0]
-        self._state = STATE_PLAYING
+        self._state = STATE_ON
       else:
         self._state = STATE_OFF
       "Get Volume"
@@ -344,7 +338,7 @@ class MultiRoomDevice(MediaPlayerEntity):
       if muted:
         self._muted = muted
 
-def setup_platform(hass, config, add_devices, discovery_info=None):
+async def async_setup_platform(hass, config, async_add_devices, discovery_info=None):
   """Set up the Samsung MultiRoom platform."""
   ip = config.get(CONF_HOST)
   port = config.get(CONF_PORT)
@@ -353,5 +347,4 @@ def setup_platform(hass, config, add_devices, discovery_info=None):
   power_options = config.get(CONF_POWER_OPTIONS)
   session = async_get_clientsession(hass)
   api = MultiRoomApi(ip, port, session, hass)
-  add_devices([MultiRoomDevice(name, max_volume, power_options ,api)], True)
-
+  async_add_devices([MultiRoomDevice(name, max_volume, power_options, api)], True)
