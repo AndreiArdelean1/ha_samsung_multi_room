@@ -30,12 +30,17 @@ ATTEMPTS = 3
 # another client, or a request that timed out). Each answer names its command
 # in <method>, so reads with a known answer are checked against it.
 METHODS = {
+    "GetFeature": "Feature",
     "GetFunc": "CurrentFunc",
     "GetMute": "MuteStatus",
     "GetPowerStatus": "PowerStatus",
     "GetSpkName": "SpkName",
     "GetVolume": "VolumeLevel",
+    "GetWooferLevel": "WooferLevel",
 }
+
+# Put before a command, this makes the speaker switch on first.
+POWER_ON_PREFIX = "<pwron>on</pwron>"
 
 _RESPONSE_OK = re.compile(r'<response result="ok">(.*?)</response>', re.DOTALL)
 _CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.DOTALL)
@@ -61,6 +66,54 @@ class SpeakerInfo:
     name: str | None
     mac: str | None
     model: str | None
+    features: SpeakerFeatures | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SpeakerFeatures:
+    """What GetFeature says the speaker has. Older models don't answer GetFeature."""
+
+    sources: list[str]
+    volume_steps: int | None
+    woofer: bool | None
+
+
+def parse_features(response: str) -> SpeakerFeatures:
+    """Read the answer to GetFeature."""
+
+    def flag(tag: str) -> bool:
+        return find_value(response, tag) == "1"
+
+    def number(tag: str) -> int | None:
+        value = find_value(response, tag)
+        return int(value) if value is not None and value.isdigit() else None
+
+    # Inputs listed under <inputmode> with "000" are ones the speaker doesn't have.
+    inputs = {
+        func
+        for func, modes in re.findall(r'<input func="([^"]+)">(.*?)</input>', response, re.DOTALL)
+        if re.search(r">(?!0+<)\d+<", modes)
+    }
+    sources = []
+    hdmi = number("numofhdmi") or 0
+    if hdmi == 1:
+        sources.append("hdmi")
+    elif hdmi >= 2:
+        sources += ["hdmi1", "hdmi2"]
+    if flag("bt"):
+        sources.append("bt")
+    if flag("aux"):
+        sources.append("aux")
+    if flag("din") or "optical" in inputs:
+        sources.append("optical")
+    if flag("wifidlna") or flag("musiccontentsprovider") or flag("dmr"):
+        sources.append("wifi")
+    woofer = number("wooferoption")
+    return SpeakerFeatures(
+        sources=sorted(sources),
+        volume_steps=number("stepofvolume") or None,
+        woofer=None if woofer is None else woofer > 0,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,17 +168,27 @@ class SamsungMultiRoomApi:
         return value
 
     async def _set(
-        self, service: str, name: str, prop: str, value: str | int, timeout: float = DEFAULT_TIMEOUT
+        self,
+        service: str,
+        name: str,
+        *params: tuple[str, str | int],
+        power_on: bool = False,
+        timeout: float = DEFAULT_TIMEOUT,
     ) -> None:
-        value_type = "str" if isinstance(value, str) else "dec"
-        val = html.escape(str(value), quote=True)
-        await self._request(service, f'<name>{name}</name><p type="{value_type}" name="{prop}" val="{val}"/>', timeout)
+        """Run a Set command with ``(name, value)`` parameters; ``power_on`` switches the speaker on first."""
+        command = POWER_ON_PREFIX if power_on else ""
+        command += f"<name>{name}</name>"
+        for prop, value in params:
+            value_type = "str" if isinstance(value, str) else "dec"
+            command += f'<p type="{value_type}" name="{prop}" val="{html.escape(str(value), quote=True)}"/>'
+        await self._request(service, command, timeout)
 
     async def async_get_info(self) -> SpeakerInfo:
-        """Return the speaker's name, MAC address and model. Raises if the speaker can't be reached."""
-        name, main_info = await asyncio.gather(
+        """Return what the speaker says about itself. Raises if the speaker can't be reached."""
+        name, main_info, features = await asyncio.gather(
             self._get_value("UIC", "GetSpkName", "spkname"),
             self._get("UIC", "GetMainInfo"),
+            self._get("UIC", "GetFeature"),
             return_exceptions=True,
         )
         if isinstance(name, BaseException) and isinstance(main_info, BaseException):
@@ -136,13 +199,14 @@ class SamsungMultiRoomApi:
             name=None if isinstance(name, BaseException) else name or None,
             mac=find_value(main_info, "spkmacaddr") or None,
             model=find_value(main_info, "spkmodelname") or None,
+            features=None if isinstance(features, BaseException) else parse_features(features),
         )
 
     async def async_get_power(self, timeout: float = DEFAULT_TIMEOUT) -> bool:
         return await self._get_value("UIC", "GetPowerStatus", "powerStatus", timeout) == "1"
 
-    async def async_set_power(self, on: bool, timeout: float = DEFAULT_TIMEOUT) -> None:
-        await self._set("UIC", "SetPowerStatus", "powerStatus", 1 if on else 0, timeout)
+    async def async_set_power(self, on: bool, timeout: float = DEFAULT_TIMEOUT, *, power_on: bool = False) -> None:
+        await self._set("UIC", "SetPowerStatus", ("powerStatus", 1 if on else 0), power_on=power_on, timeout=timeout)
 
     async def async_get_volume(self) -> int:
         value = await self._get_value("UIC", "GetVolume", "volume")
@@ -152,13 +216,13 @@ class SamsungMultiRoomApi:
             raise SamsungMultiRoomError(f"{self.host} reported the volume {value!r}") from err
 
     async def async_set_volume(self, volume: int) -> None:
-        await self._set("UIC", "SetVolume", "volume", int(volume))
+        await self._set("UIC", "SetVolume", ("volume", int(volume)))
 
     async def async_get_muted(self) -> bool:
         return await self._get_value("UIC", "GetMute", "mute") == "on"
 
     async def async_set_muted(self, muted: bool) -> None:
-        await self._set("UIC", "SetMute", "mute", "on" if muted else "off")
+        await self._set("UIC", "SetMute", ("mute", "on" if muted else "off"))
 
     async def async_get_source(self) -> Source:
         response = await self._get("UIC", "GetFunc", SOURCE_TIMEOUT)
@@ -168,7 +232,43 @@ class SamsungMultiRoomApi:
         return Source(function, find_value(response, "submode") or None)
 
     async def async_set_source(self, source: str) -> None:
-        await self._set("UIC", "SetFunc", "function", source)
+        await self._set("UIC", "SetFunc", ("function", source))
+
+    async def async_play_url(self, url: str) -> None:
+        """Play an audio file or stream. The speaker switches on for it."""
+        if "]]>" in url:
+            raise SamsungMultiRoomError(f"Can't send this URL to the speaker: {url}")
+        await self._request(
+            "UIC",
+            f"{POWER_ON_PREFIX}<name>SetUrlPlayback</name>"
+            f'<p type="cdata" name="url" val="empty"><![CDATA[{url}]]></p>'
+            '<p type="dec" name="buffersize" val="0"/><p type="dec" name="seektime" val="0"/>'
+            '<p type="dec" name="resume" val="1"/>',
+        )
+
+    async def async_pause(self) -> None:
+        await self._set("UIC", "SetPlaybackControl", ("playbackcontrol", "pause"))
+
+    async def async_resume(self) -> None:
+        await self._set("UIC", "SetPlaybackControl", ("playbackcontrol", "resume"), power_on=True)
+
+    async def async_next_track(self) -> None:
+        await self._set("UIC", "SetTrickMode", ("trickmode", "next"), power_on=True)
+
+    async def async_previous_track(self) -> None:
+        await self._set("UIC", "SetTrickMode", ("trickmode", "previous"), power_on=True)
+
+    async def async_set_sleep_timer(self, seconds: int) -> None:
+        """Switch the speaker off after ``seconds``; 0 cancels the timer."""
+        option = "start" if seconds > 0 else "off"
+        await self._set("UIC", "SetSleepTimer", ("option", option), ("sleeptime", max(seconds, 0)))
+
+    async def async_get_woofer_level(self) -> int:
+        value = await self._get_value("UIC", "GetWooferLevel", "level")
+        try:
+            return int(value)
+        except ValueError as err:
+            raise SamsungMultiRoomError(f"{self.host} reported the subwoofer level {value!r}") from err
 
     async def async_get_software_version(self) -> str:
         return await self._get_value("UIC", "GetSoftwareVersion", "displayversion")

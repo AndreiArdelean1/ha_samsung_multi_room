@@ -14,6 +14,8 @@ from custom_components.samsung_multi_room.const import (
     CONF_MODEL,
     CONF_POWER_OPTIONS,
     CONF_SOURCES,
+    CONF_VOLUME_STEPS,
+    CONF_WOOFER,
     DEFAULT_SOURCES,
     DOMAIN,
 )
@@ -34,9 +36,43 @@ async def test_user_flow_creates_entry(hass: HomeAssistant, speaker) -> None:
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == NAME
-    assert result["data"] == {CONF_HOST: HOST, CONF_PORT: PORT, CONF_MODEL: MODEL}
-    assert result["options"] == {CONF_MAX_VOLUME: 40, CONF_POWER_OPTIONS: True, CONF_SOURCES: DEFAULT_SOURCES}
+    assert result["data"] == {
+        CONF_HOST: HOST,
+        CONF_PORT: PORT,
+        CONF_MODEL: MODEL,
+        CONF_VOLUME_STEPS: 100,
+        CONF_WOOFER: True,
+    }
+    assert result["options"] == {
+        CONF_MAX_VOLUME: 40,
+        CONF_POWER_OPTIONS: True,
+        CONF_SOURCES: ["bt", "hdmi1", "hdmi2", "optical", "wifi"],
+    }
     assert result["result"].unique_id == MAC
+
+
+async def test_user_flow_uses_speaker_features(hass: HomeAssistant, speaker) -> None:
+    # One HDMI input, AUX, no Bluetooth, optical only under <inputmode>, 30 volume steps, no subwoofer.
+    speaker.features = (
+        "<aux>1</aux><bt>0</bt><din>0</din><numofhdmi>1</numofhdmi><stepofvolume>30</stepofvolume>"
+        '<wooferoption>0</wooferoption><inputmode><input func="optical"><notav>111</notav><av>111</av></input>'
+        '<input func="usb"><notav>000</notav><av>000</av></input></inputmode>'
+    )
+    result = await _start(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: HOST, CONF_PORT: PORT})
+    assert result["data"][CONF_VOLUME_STEPS] == 30
+    assert result["data"][CONF_WOOFER] is False
+    assert result["options"][CONF_MAX_VOLUME] == 30
+    assert result["options"][CONF_SOURCES] == ["aux", "hdmi", "optical"]
+
+
+async def test_user_flow_without_features_uses_defaults(hass: HomeAssistant, speaker) -> None:
+    speaker.features = None
+    result = await _start(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: HOST, CONF_PORT: PORT})
+    assert result["data"][CONF_VOLUME_STEPS] is None
+    assert result["data"][CONF_WOOFER] is None
+    assert result["options"] == {CONF_MAX_VOLUME: 40, CONF_POWER_OPTIONS: True, CONF_SOURCES: DEFAULT_SOURCES}
 
 
 async def test_user_flow_without_mac_uses_host(hass: HomeAssistant, speaker) -> None:
@@ -98,6 +134,8 @@ async def test_reconfigure_changes_address(hass: HomeAssistant, speaker) -> None
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     assert entry.data[CONF_HOST] == HOST
+    # Let the reload the new address causes finish.
+    await hass.async_block_till_done()
 
 
 async def test_reconfigure_refuses_other_speaker(hass: HomeAssistant, speaker) -> None:

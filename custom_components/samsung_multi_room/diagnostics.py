@@ -18,11 +18,13 @@ TO_REDACT = {CONF_HOST, "unique_id", "title"}
 # What the integration asks the speaker. Their answers show how a model differs.
 COMMANDS = [
     ("UIC", "GetMainInfo"),
+    ("UIC", "GetFeature"),
     ("UIC", "GetSoftwareVersion"),
     ("UIC", "GetPowerStatus"),
     ("UIC", "GetFunc"),
     ("UIC", "GetVolume"),
     ("UIC", "GetMute"),
+    ("UIC", "GetWooferLevel"),
     ("CPM", "GetRadioInfo"),
 ]
 

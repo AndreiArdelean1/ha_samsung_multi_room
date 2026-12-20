@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from homeassistant.components.media_player import (
@@ -13,14 +14,17 @@ from homeassistant.components.media_player import (
     MediaPlayerEntityFeature,
 )
 from homeassistant.components.media_player import DOMAIN as MEDIA_PLAYER_DOMAIN
+from homeassistant.components.media_source import PlayMedia
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import (
     ATTR_ENTITY_ID,
     ATTR_SUPPORTED_FEATURES,
     STATE_OFF,
     STATE_ON,
+    STATE_UNAVAILABLE,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.core_config import async_process_ha_core_config
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -35,6 +39,7 @@ from custom_components.samsung_multi_room.const import DOMAIN
 from .conftest import HOST, MAC, MODEL, SW_VERSION, make_entry
 
 ENTITY_ID = "media_player.living_room"
+WOOFER_ID = "sensor.living_room_subwoofer_level"
 
 
 async def _setup(hass: HomeAssistant, **options):
@@ -118,6 +123,96 @@ async def test_commands(hass: HomeAssistant, speaker) -> None:
     await _call(hass, "turn_on")
     assert speaker.power is True
     assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+
+async def test_playback_controls(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+    await _call(hass, "media_pause")
+    await _call(hass, "media_play_pause")
+    await _call(hass, "media_play_pause")
+    await _call(hass, "media_play")
+    await _call(hass, "media_next_track")
+    await _call(hass, "media_previous_track")
+    assert speaker.playback == ["pause", "resume", "pause", "resume", "next", "previous"]
+
+
+async def test_play_media_url(hass: HomeAssistant, speaker) -> None:
+    speaker.power = False
+    await _setup(hass)
+    await _call(
+        hass,
+        "play_media",
+        media_content_id="http://example.com/doorbell.mp3",
+        media_content_type="music",
+    )
+    assert speaker.played == ["http://example.com/doorbell.mp3"]
+    # The speaker switches itself on to play.
+    assert speaker.power is True
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
+
+
+async def test_play_media_relative_url_becomes_absolute(hass: HomeAssistant, speaker) -> None:
+    await async_process_ha_core_config(hass, {"internal_url": "http://192.0.2.1:8123"})
+    await _setup(hass)
+    await _call(hass, "play_media", media_content_id="/local/chime.mp3", media_content_type="music")
+    assert speaker.played == ["http://192.0.2.1:8123/local/chime.mp3"]
+
+
+async def test_play_media_source(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+    with patch(
+        "homeassistant.components.media_source.async_resolve_media",
+        return_value=PlayMedia(url="http://192.0.2.1:8123/api/tts_proxy/hello.mp3", mime_type="audio/mpeg"),
+    ):
+        await _call(
+            hass,
+            "play_media",
+            media_content_id="media-source://tts/demo?message=hello",
+            media_content_type="music",
+        )
+    assert speaker.played[0].startswith("http://192.0.2.1:8123/api/tts_proxy/hello.mp3")
+
+
+async def test_browse_media(hass: HomeAssistant, speaker, hass_ws_client) -> None:
+    hass.config.media_dirs = {}
+    assert await async_setup_component(hass, "media_source", {})
+    await _setup(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": "media_player/browse_media", "entity_id": ENTITY_ID})
+    response = await client.receive_json()
+    assert response["success"], response
+    assert response["result"]["title"]
+
+
+async def test_sleep_timer_actions(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+    await hass.services.async_call(DOMAIN, "set_sleep_timer", {ATTR_ENTITY_ID: ENTITY_ID, "minutes": 45}, blocking=True)
+    assert speaker.sleep_timer == ("start", 2700)
+    await hass.services.async_call(DOMAIN, "clear_sleep_timer", {ATTR_ENTITY_ID: ENTITY_ID}, blocking=True)
+    assert speaker.sleep_timer == ("off", 0)
+
+
+async def test_woofer_level_sensor(hass: HomeAssistant, speaker) -> None:
+    await _setup(hass)
+    assert hass.states.get(WOOFER_ID).state == "-3"
+    speaker.woofer = 2
+    await _tick(hass)
+    assert hass.states.get(WOOFER_ID).state == "2"
+
+    # The speaker only reports the level while it's on.
+    speaker.power = False
+    await _tick(hass)
+    assert hass.states.get(WOOFER_ID).state == STATE_UNAVAILABLE
+
+
+async def test_no_woofer_sensor_without_subwoofer(hass: HomeAssistant, speaker) -> None:
+    entry = make_entry()
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "woofer": False})
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(WOOFER_ID) is None
+    assert "GetWooferLevel" not in speaker.commands
 
 
 async def test_command_error(hass: HomeAssistant, speaker) -> None:
@@ -208,9 +303,22 @@ async def test_turn_on_retries_until_speaker_wakes(hass: HomeAssistant, speaker,
     await _call(hass, "turn_on")
     assert speaker.power is True
     assert speaker.commands.count("ignored SetPowerStatus") == 2
+    # The first two attempts, the second with <pwron> in front, didn't arrive; the plain third did.
+    assert speaker.powered_on_by == []
+    assert speaker.commands.count("SetPowerStatus") == 1
     state = hass.states.get(ENTITY_ID)
     assert state.state == STATE_ON
     assert state.attributes[ATTR_INPUT_SOURCE] == "hdmi1"
+
+
+async def test_turn_on_falls_back_to_power_on_prefix(hass: HomeAssistant, speaker, fast_power) -> None:
+    speaker.power = False
+    speaker.needs_pwron = True
+    await _setup(hass)
+    await _call(hass, "turn_on")
+    assert speaker.power is True
+    assert speaker.powered_on_by == ["SetPowerStatus"]
+    assert hass.states.get(ENTITY_ID).state == STATE_ON
 
 
 async def test_turn_on_waits_for_speaker_to_report_on(hass: HomeAssistant, speaker, fast_power) -> None:

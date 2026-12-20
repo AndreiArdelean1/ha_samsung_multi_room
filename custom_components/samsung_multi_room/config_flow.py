@@ -28,6 +28,8 @@ from .const import (
     CONF_MODEL,
     CONF_POWER_OPTIONS,
     CONF_SOURCES,
+    CONF_VOLUME_STEPS,
+    CONF_WOOFER,
     DEFAULT_MAX_VOLUME,
     DEFAULT_NAME,
     DEFAULT_PORT,
@@ -50,6 +52,27 @@ DEFAULT_OPTIONS = {
     CONF_POWER_OPTIONS: DEFAULT_POWER_OPTIONS,
     CONF_SOURCES: DEFAULT_SOURCES,
 }
+
+
+def _speaker_data(info: SpeakerInfo) -> dict[str, Any]:
+    """What the entry keeps about the speaker's model."""
+    features = info.features
+    return {
+        CONF_MODEL: info.model,
+        CONF_VOLUME_STEPS: features.volume_steps if features else None,
+        CONF_WOOFER: features.woofer if features else None,
+    }
+
+
+def _default_options(info: SpeakerInfo) -> dict[str, Any]:
+    """Options for a new speaker: its own sources, and a maximum volume within its scale."""
+    features = info.features
+    steps = features.volume_steps if features else None
+    return {
+        CONF_MAX_VOLUME: min(DEFAULT_MAX_VOLUME, steps) if steps else DEFAULT_MAX_VOLUME,
+        CONF_POWER_OPTIONS: DEFAULT_POWER_OPTIONS,
+        CONF_SOURCES: (features.sources if features else None) or DEFAULT_SOURCES,
+    }
 
 
 async def _async_get_info(hass: HomeAssistant, host: str, port: int) -> SpeakerInfo:
@@ -92,8 +115,8 @@ class SamsungMultiRoomConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured(updates=user_input)
                 return self.async_create_entry(
                     title=info.name or DEFAULT_NAME,
-                    data={**user_input, CONF_MODEL: info.model},
-                    options=DEFAULT_OPTIONS,
+                    data={**user_input, **_speaker_data(info)},
+                    options=_default_options(info),
                 )
 
         return self.async_show_form(
@@ -114,11 +137,11 @@ class SamsungMultiRoomConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             # The YAML name keeps the entity id the YAML platform gave the speaker.
             title=import_data.get(CONF_NAME) or info.name or DEFAULT_NAME,
-            data={**connection, CONF_MODEL: info.model},
+            data={**connection, **_speaker_data(info)},
             options={
+                **_default_options(info),
                 CONF_MAX_VOLUME: import_data.get(CONF_MAX_VOLUME, DEFAULT_MAX_VOLUME),
                 CONF_POWER_OPTIONS: import_data.get(CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS),
-                CONF_SOURCES: DEFAULT_SOURCES,
             },
         )
 
@@ -142,7 +165,7 @@ class SamsungMultiRoomConfigFlow(ConfigFlow, domain=DOMAIN):
                     await self.async_set_unique_id(unique_id)
                     self._abort_if_unique_id_mismatch(reason="wrong_device")
                 return self.async_update_reload_and_abort(
-                    entry, unique_id=unique_id, data_updates={**user_input, CONF_MODEL: info.model}
+                    entry, unique_id=unique_id, data_updates={**user_input, **_speaker_data(info)}
                 )
 
         return self.async_show_form(
@@ -172,7 +195,12 @@ class SamsungMultiRoomOptionsFlow(OptionsFlowWithReload):
         schema = probatio.Schema(
             {
                 probatio.Required(CONF_MAX_VOLUME): NumberSelector(
-                    NumberSelectorConfig(min=MIN_MAX_VOLUME, max=MAX_MAX_VOLUME, step=1, mode=NumberSelectorMode.BOX)
+                    NumberSelectorConfig(
+                        min=MIN_MAX_VOLUME,
+                        max=self.config_entry.data.get(CONF_VOLUME_STEPS) or MAX_MAX_VOLUME,
+                        step=1,
+                        mode=NumberSelectorMode.BOX,
+                    )
                 ),
                 probatio.Required(CONF_POWER_OPTIONS): bool,
                 probatio.Required(CONF_SOURCES): SelectSelector(

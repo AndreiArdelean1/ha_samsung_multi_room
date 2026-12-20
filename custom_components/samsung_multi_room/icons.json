@@ -1,0 +1,17 @@
+{
+  "entity": {
+    "sensor": {
+      "woofer_level": {
+        "default": "mdi:speaker"
+      }
+    }
+  },
+  "services": {
+    "set_sleep_timer": {
+      "service": "mdi:timer-outline"
+    },
+    "clear_sleep_timer": {
+      "service": "mdi:timer-off-outline"
+    }
+  }
+}

@@ -3,8 +3,8 @@
 [![Home Assistant Marketplace custom repository](https://img.shields.io/badge/Marketplace-custom%20repository-blue.svg?style=for-the-badge)](https://www.home-assistant.io/integrations/marketplace/)
 
 A custom integration that controls Samsung multiroom speakers and soundbars over your local network. You can turn
-them on and off, set and mute the volume, and pick the source. It also shows what an internet radio station is
-playing.
+them on and off, set and mute the volume, pick the source, control playback, play announcements and audio files, and
+set a sleep timer. It also shows what an internet radio station is playing.
 
 It works with devices that answer Samsung's multiroom API on port 55001, such as the
 [HW-K650](https://www.samsung.com/us/televisions-home-theater/home-theater/sound-bars/samsung-hw-k650-soundbar-w-wireless-subwoofer-hw-k650-za/)
@@ -14,13 +14,17 @@ soundbars and the WAM multiroom speakers.
 
 ## What you get
 
-Each speaker becomes a device with one media player entity.
+Each speaker becomes a device with a media player entity, and a subwoofer level sensor if it has a subwoofer.
 
 | Feature | Notes |
 |---|---|
 | Turn on and off | Only for speakers that can be switched over the network (see [Options](#options)) |
 | Volume, volume up and down, mute | The volume scale follows the **Maximum volume** option |
-| Source | The sources chosen in the options |
+| Source | The sources chosen in the options. When you add a speaker, they're filled in from what it reports |
+| Play, pause, next, previous | For music the speaker streams, over Wi-Fi or Bluetooth. The speaker doesn't report whether it's playing, so the media player shows as on rather than playing or paused |
+| Play audio | Text-to-speech announcements, audio files and media from **Media** in Home Assistant (see [Announcements and audio files](#announcements-and-audio-files)) |
+| Sleep timer | The `samsung_multi_room.set_sleep_timer` and `samsung_multi_room.clear_sleep_timer` actions |
+| Subwoofer level | A sensor with the level the speaker reports while it's on. It can only be read: the speaker's API has no documented way to change it |
 | Now playing | Station name and picture while internet radio (such as TuneIn) plays |
 | Device details | Model and firmware version, as the speaker reports them |
 
@@ -66,9 +70,9 @@ Use the integration's **Configure** button to change these.
 
 | Option | Default | What it does |
 |---|---|---|
-| Maximum volume | 40 | The speaker's volume level that 100 % in Home Assistant stands for. Many soundbars go up to 100, which is far too loud. |
+| Maximum volume | 40, or the speaker's top volume if that's lower | The speaker's volume level that 100 % in Home Assistant stands for. Many soundbars go up to 100, which is far too loud. |
 | Power on and off | on | Turn it off for speakers that can't be switched on and off over the network. They then show as on while they report a source, and as off otherwise. |
-| Sources | Bluetooth, HDMI 1, HDMI 2, Optical, Wi-Fi | The sources you can choose from. Pick the ones your speaker has. |
+| Sources | The ones the speaker reports; Bluetooth, HDMI 1, HDMI 2, Optical and Wi-Fi for a speaker that doesn't say | The sources you can choose from. Pick the ones your speaker has. |
 
 The source names in the media player are the speaker's own: `aux`, `bt`, `hdmi`, `hdmi1`, `hdmi2`, `optical`,
 `soundshare` (TV SoundConnect) and `wifi`. Use them in automations, for example:
@@ -80,6 +84,47 @@ target:
 data:
   source: hdmi1
 ```
+
+### Announcements and audio files
+
+The speaker plays audio from a URL, so it can speak text-to-speech messages and play chimes or other audio files.
+It switches itself on to play. For example, an announcement:
+
+```yaml
+action: tts.speak
+target:
+  entity_id: tts.home_assistant_cloud
+data:
+  media_player_entity_id: media_player.soundbar
+  message: The washing machine is done.
+```
+
+Or an audio file in your `www` folder:
+
+```yaml
+action: media_player.play_media
+target:
+  entity_id: media_player.soundbar
+data:
+  media_content_id: /local/doorbell.mp3
+  media_content_type: music
+```
+
+The speaker fetches the audio itself, so it must be able to reach Home Assistant at its local address (set under
+**Settings → System → Network**). Older speakers may not play HTTPS URLs or every audio format: MP3 over HTTP is the
+safest choice.
+
+### Sleep timer
+
+```yaml
+action: samsung_multi_room.set_sleep_timer
+target:
+  entity_id: media_player.soundbar
+data:
+  minutes: 30
+```
+
+`samsung_multi_room.clear_sleep_timer` cancels it.
 
 ### Moving from YAML
 
@@ -95,7 +140,8 @@ restart Home Assistant, or add the speaker from the UI.
   external device, such as the TV over HDMI-CEC, is playing. The integration then keeps showing the last source it
   read.
 - **Turning on takes a few seconds.** A speaker in standby often ignores the first requests while its network wakes
-  up. The integration sends the command again and waits up to 15 seconds for the speaker to report that it's on.
+  up. The integration sends the command again, every other time with the speaker's "switch on first" flag, and waits
+  up to 15 seconds for the speaker to report that it's on.
   If it still doesn't, the action fails with an error. A speaker that has dropped off the network entirely can't be
   woken this way: if it has a network standby setting, turn that on.
 - **The speaker shows as off although it's on.** A speaker that doesn't answer counts as off, because many stop

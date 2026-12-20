@@ -96,5 +96,28 @@
             "title": "The Samsung Multi Room YAML configuration couldn't be imported",
             "description": "Something unexpected went wrong while importing the speaker at {host} from configuration.yaml. The log has the details.\n\nAdd the speaker under **Settings → Devices & services** and remove the `samsung_multi_room` entry from configuration.yaml."
         }
+    },
+    "entity": {
+        "sensor": {
+            "woofer_level": {
+                "name": "Subwoofer level"
+            }
+        }
+    },
+    "services": {
+        "set_sleep_timer": {
+            "name": "Set sleep timer",
+            "description": "Switches the speaker off after the given time.",
+            "fields": {
+                "minutes": {
+                    "name": "Minutes",
+                    "description": "How long until the speaker switches off."
+                }
+            }
+        },
+        "clear_sleep_timer": {
+            "name": "Clear sleep timer",
+            "description": "Cancels the speaker's sleep timer."
+        }
     }
 }

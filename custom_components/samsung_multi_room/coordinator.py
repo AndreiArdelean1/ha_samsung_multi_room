@@ -12,7 +12,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .api import SamsungMultiRoomApi, SamsungMultiRoomError
-from .const import _LOGGER, CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS, DOMAIN, SCAN_INTERVAL
+from .const import _LOGGER, CONF_POWER_OPTIONS, CONF_WOOFER, DEFAULT_POWER_OPTIONS, DOMAIN, SCAN_INTERVAL
 
 if TYPE_CHECKING:
     from . import SamsungMultiRoomConfigEntry
@@ -29,6 +29,7 @@ class SpeakerState:
     muted: bool | None = None
     media_title: str | None = None
     media_image_url: str | None = None
+    woofer_level: int | None = None
 
 
 OFF = SpeakerState(is_on=False)
@@ -60,6 +61,8 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
         super().__init__(hass, _LOGGER, config_entry=entry, name=entry.title, update_interval=SCAN_INTERVAL)
         self.api = api
         self.power_options: bool = entry.options.get(CONF_POWER_OPTIONS, DEFAULT_POWER_OPTIONS)
+        # Unknown (None) for a speaker that didn't answer GetFeature: ask anyway.
+        self.has_woofer: bool = entry.data.get(CONF_WOOFER) is not False
         # Keeps updates from reading the speaker while its power is switched.
         self._lock = asyncio.Lock()
         self.sw_version: str | None = None
@@ -81,13 +84,17 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + POWER_TIMEOUT
         next_send = loop.time()
+        attempt = 0
         while True:
             if loop.time() >= next_send:
                 # SetPowerStatus sets a state rather than toggling it, so sending it again is safe.
+                # Turning on, every other attempt also asks the speaker to switch on first
+                # (<pwron>), as some of the documented commands do.
                 try:
-                    await self.api.async_set_power(on, POWER_REQUEST_TIMEOUT)
+                    await self.api.async_set_power(on, POWER_REQUEST_TIMEOUT, power_on=on and attempt % 2 == 1)
                 except SamsungMultiRoomError as err:
                     _LOGGER.debug("%s", err)
+                attempt += 1
                 next_send = loop.time() + POWER_RESEND_INTERVAL
             try:
                 if await self.api.async_get_power(POWER_REQUEST_TIMEOUT) == on:
@@ -153,6 +160,12 @@ class SamsungMultiRoomCoordinator(DataUpdateCoordinator[SpeakerState]):
                 state = replace(state, volume=previous.volume)
             if state.muted is None:
                 state = replace(state, muted=previous.muted)
+
+        if self.has_woofer:
+            woofer = await _or_none(self.api.async_get_woofer_level())
+            if woofer is None and previous is not None:
+                woofer = previous.woofer_level
+            state = replace(state, woofer_level=woofer)
 
         if state.source == "wifi" and state.submode == "cp":
             # A streaming service (such as TuneIn) is playing.

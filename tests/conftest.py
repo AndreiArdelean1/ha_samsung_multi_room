@@ -27,6 +27,15 @@ NAME = "Living room"
 SW_VERSION = "T-HK650WWB-1012.3"
 
 
+# GetFeature of a soundbar with two HDMI inputs, Bluetooth, optical, Wi-Fi and a subwoofer.
+FEATURES = (
+    "<arc>1</arc><aux>0</aux><bt>1</bt><din>1</din><dmr>1</dmr><numofhdmi>2</numofhdmi>"
+    "<stepofvolume>100</stepofvolume><wifidlna>1</wifidlna><wooferoption>2</wooferoption>"
+    '<inputmode><input func="optical"><notav>111</notav><av>111</av></input>'
+    '<input func="usb"><notav>000</notav><av>000</av></input></inputmode>'
+)
+
+
 def _answer(method: str, body: str) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?><UIC>'
@@ -48,6 +57,15 @@ class FakeSpeaker:
     mute: bool = False
     radio_title: str = "Jazz &amp; Blues"
     radio_thumbnail: str = "http://example.com/station.png"
+    woofer: int = -3
+    features: str | None = FEATURES
+    played: list[str] = field(default_factory=list)
+    playback: list[str] = field(default_factory=list)
+    sleep_timer: tuple[str, int] | None = None
+    # SetPowerStatus only switches it on with <pwron>on</pwron> in front.
+    needs_pwron: bool = False
+    # Commands sent with <pwron>on</pwron> in front.
+    powered_on_by: list[str] = field(default_factory=list)
     reachable: bool = True
     # Commands that get no answer, such as GetFunc while an external device is the source.
     silent: set[str] = field(default_factory=set)
@@ -61,7 +79,29 @@ class FakeSpeaker:
         name = re.search(r"<name>(.*?)</name>", command).group(1)
         params = dict(re.findall(r'name="(.*?)" val="(.*?)"', command))
         self.commands.append(name)
+        if command.startswith("<pwron>on</pwron>"):
+            self.powered_on_by.append(name)
+            self.power = True
         match name:
+            case "GetFeature":
+                if self.features is None:
+                    # How older models answer a command they don't know.
+                    return _answer("Feature", "").replace('result="ok"', 'result="ng"')
+                return _answer("Feature", self.features)
+            case "GetWooferLevel":
+                return _answer("WooferLevel", f"<level>{self.woofer}</level><connection>on</connection>")
+            case "SetUrlPlayback":
+                self.played.append(re.search(r"<!\[CDATA\[(.*?)\]\]>", command).group(1))
+                return _answer("UrlPlayback", "")
+            case "SetPlaybackControl":
+                self.playback.append(params["playbackcontrol"])
+                return _answer("PlaybackStatus", "")
+            case "SetTrickMode":
+                self.playback.append(params["trickmode"])
+                return _answer("TrickMode", "")
+            case "SetSleepTimer":
+                self.sleep_timer = (params["option"], int(params["sleeptime"]))
+                return _answer("SleepTimer", "")
             case "GetSpkName":
                 return _answer("SpkName", f"<spkname><![CDATA[{self.name}]]></spkname>")
             case "GetMainInfo":
@@ -75,7 +115,8 @@ class FakeSpeaker:
             case "GetPowerStatus":
                 return _answer("PowerStatus", f"<powerStatus>{int(self.power)}</powerStatus>")
             case "SetPowerStatus":
-                self.power = params["powerStatus"] == "1"
+                if not (self.needs_pwron and params["powerStatus"] == "1"):
+                    self.power = params["powerStatus"] == "1"
                 return _answer("PowerStatus", f"<powerStatus>{int(self.power)}</powerStatus>")
             case "GetFunc":
                 return _answer(
